@@ -6,6 +6,11 @@ from django.contrib import messages
 from datetime import timedelta
 from .models import Clientes, Productos, Mesas, Pedidos, Categorias, DetallePedido
 from .forms import clienteForm, pedidoForm, iniciarPedidoForm, editarDetalleForm, reponerStockForm
+import json
+from .analytics import (
+    obtener_dataframe_ventas, ventas_por_dia, top_productos,
+    ventas_por_categoria, ventas_por_hora, ventas_por_tipo, resumen_general,
+)
 
 
 NIVEL_AGOTADO = 0
@@ -469,3 +474,22 @@ def producto(request):
         'productos_sin_categoria': productos_sin_categoria,
     })
 
+def analytics_view(request):
+    dias = int(request.GET.get('dias', 30))
+    df = obtener_dataframe_ventas(dias=dias)
+
+    if df.empty:
+        contexto = {'sin_datos': True, 'dias': dias}
+        return render(request, 'analytics.html', contexto)
+
+    contexto = {
+        'sin_datos': False,
+        'dias': dias,
+        'resumen': resumen_general(df, dias),
+        'ventas_por_dia_json': json.dumps(ventas_por_dia(df)),
+        'top_productos_json': json.dumps(top_productos(df)),
+        'ventas_categoria_json': json.dumps(ventas_por_categoria(df)),
+        'ventas_hora_json': json.dumps(ventas_por_hora(df)),
+        'ventas_tipo_json': json.dumps(ventas_por_tipo(df)),
+    }
+    return render(request, 'analytics.html', contexto)

@@ -1,0 +1,100 @@
+import pandas as pd
+from django.utils import timezone
+from datetime import timedelta
+
+from .models import DetallePedido, Pedidos
+
+
+def obtener_dataframe_ventas(dias=30):
+ 
+    desde = timezone.now() - timedelta(days=dias)
+
+    qs = DetallePedido.objects.filter(
+        pedido__estado='ENTREGADO',
+        pedido__fecha_creacion__gte=desde,
+    ).values(
+        'cantidad',
+        'subtotal',
+        'producto__nombre',
+        'producto__categoria__nombre',
+        'pedido__id',
+        'pedido__tipo',
+        'pedido__fecha_creacion',
+        'pedido__total',
+    )
+
+    df = pd.DataFrame.from_records(qs)
+    if df.empty:
+        return df
+
+    df = df.rename(columns={
+        'producto__nombre': 'producto',
+        'producto__categoria__nombre': 'categoria',
+        'pedido__id': 'pedido_id',
+        'pedido__tipo': 'tipo_pedido',
+        'pedido__fecha_creacion': 'fecha',
+        'pedido__total': 'total_pedido',
+    })
+
+    df['fecha'] = pd.to_datetime(df['fecha'])
+    df['dia'] = df['fecha'].dt.date
+    df['hora'] = df['fecha'].dt.hour
+    df['dia_semana'] = df['fecha'].dt.day_name()
+    df['categoria'] = df['categoria'].fillna('Sin categoría')
+    df['subtotal'] = df['subtotal'].astype(float)
+
+    return df
+
+
+def ventas_por_dia(df):
+    serie = df.groupby('dia')['subtotal'].sum().sort_index()
+    return {
+        'labels': [d.strftime('%d/%m') for d in serie.index],
+        'valores': [round(v, 2) for v in serie.values],
+    }
+
+
+def top_productos(df, n=10):
+    serie = df.groupby('producto')['cantidad'].sum().sort_values(ascending=False).head(n)
+    return {
+        'labels': list(serie.index),
+        'valores': [int(v) for v in serie.values],
+    }
+
+
+def ventas_por_categoria(df):
+    serie = df.groupby('categoria')['subtotal'].sum().sort_values(ascending=False)
+    return {
+        'labels': list(serie.index),
+        'valores': [round(v, 2) for v in serie.values],
+    }
+
+
+def ventas_por_hora(df):
+    serie = df.groupby('hora')['subtotal'].sum().reindex(range(24), fill_value=0)
+    return {
+        'labels': [f'{h}:00' for h in serie.index],
+        'valores': [round(v, 2) for v in serie.values],
+    }
+
+
+def ventas_por_tipo(df):
+    serie = df.groupby('tipo_pedido')['subtotal'].sum().sort_values(ascending=False)
+    return {
+        'labels': list(serie.index),
+        'valores': [round(v, 2) for v in serie.values],
+    }
+
+
+def resumen_general(df, dias):
+    pedidos_unicos = df['pedido_id'].nunique() if not df.empty else 0
+    facturacion_total = df['subtotal'].sum() if not df.empty else 0
+    ticket_promedio = (facturacion_total / pedidos_unicos) if pedidos_unicos else 0
+
+    return {
+        'dias_analizados': dias,
+        'pedidos_totales': pedidos_unicos,
+        'facturacion_total': round(facturacion_total, 2),
+        'ticket_promedio': round(ticket_promedio, 2),
+        'producto_estrella': df.groupby('producto')['cantidad'].sum().idxmax() if not df.empty else '—',
+    }
