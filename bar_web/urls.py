@@ -9,6 +9,7 @@ urlpatterns = [
     path('ajustar_stock/<int:producto_id>',views.ajustar_stock, name = 'ajustar_stock'),
     path('historial_stock',views.historial_stock, name = 'historial_stock'),
     path('cliente',views.cliente, name = 'cliente'),
+    path('cliente/<int:cliente_id>',views.cliente_detalle, name = 'cliente_detalle'),
     path('agregar_cliente',views.agregar_cliente, name = 'agregar_cliente'),
     path('editar_cliente/<int:cliente_id>',views.editar_cliente, name = 'editar_cliente'),
     path('eliminar_cliente/<int:cliente_id>',views.eliminar_cliente, name = 'eliminar_cliente'),

@@ -27,7 +27,7 @@
                     <tbody>
                         {% for c in cliente %}
                         <tr>
-                            <td>{{ c.nombre }}</td>
+                            <td><a href="{% url 'cliente_detalle' c.id %}" class="text-decoration-none fw-semibold">{{ c.nombre }}</a></td>
                             <td>{{ c.telefono|default:"—" }}</td>
                             <td class="text-end">{{ c.puntos|default_if_none:"0" }}</td>
                             <td class="text-end">

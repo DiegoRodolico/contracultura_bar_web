@@ -36,7 +36,6 @@ def obtener_dataframe_ventas(dias=30):
         'pedido__total': 'total_pedido',
     })
 
-    # La base guarda en UTC: pasamos a la hora local del bar para que 'día' y 'hora' sean reales
     df['fecha'] = pd.to_datetime(df['fecha'], utc=True).dt.tz_convert(timezone.get_current_timezone_name())
     df['dia'] = df['fecha'].dt.date
     df['hora'] = df['fecha'].dt.hour

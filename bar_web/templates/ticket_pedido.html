@@ -12,7 +12,13 @@
         Pedido #{{ pedido.id }} — {{ pedido.tipo }}
         {% if not pedido.abierto %}<span class="badge bg-secondary ms-2">{{ pedido.get_estado_display }}</span>{% endif %}
         {% if pedido.mesa %} — Mesa {{ pedido.mesa.numero }}{% endif %}
-        {% if pedido.cliente %} — Cliente: {{ pedido.cliente.nombre }}{% endif %}
+        {% if pedido.cliente %}
+            — Cliente: <a href="{% url 'cliente_detalle' pedido.cliente.id %}">{{ pedido.cliente.nombre }}</a>
+            <span class="badge bg-warning text-dark ms-1" title="Puntos que tiene ahora">⭐ {{ pedido.cliente.puntos|default_if_none:0 }}</span>
+            {% if pedido.abierto %}
+                <span class="small text-muted">(suma puntos al entregarse)</span>
+            {% endif %}
+        {% endif %}
     </div>
     {% if pedido.abierto %}
     <div class="card-body border-bottom py-2 d-flex align-items-center gap-2 flex-wrap">

@@ -43,7 +43,7 @@ class CancelarPedidoTests(BaseBarTest):
         self.client.post(url)
         self.assertEqual(self.stock(), 10)
 
-        self.client.post(url)  # segundo intento: no debe volver a sumar
+        self.client.post(url)
         self.assertEqual(self.stock(), 10)
 
     def test_no_se_puede_cancelar_un_pedido_entregado(self):
@@ -102,7 +102,7 @@ class EliminarClienteTests(TestCase):
 
 class EditarDetalleTests(BaseBarTest):
     def test_no_permite_superar_el_stock(self):
-        self.agregar(4)  # stock 10 -> 6
+        self.agregar(4)
         detalle = DetallePedido.objects.get()
 
         resp = self.client.post(reverse('editar_detalle', args=[detalle.id]), {'cantidad': 11})
@@ -178,7 +178,7 @@ class AgregarProductoTests(BaseBarTest):
 
     def test_sumar_sin_stock_suficiente_no_toca_la_linea(self):
         self.agregar(8)
-        resp = self.agregar(3)  # quedan 2
+        resp = self.agregar(3)
         self.assertContains(resp, 'Stock insuficiente')
         self.assertEqual(DetallePedido.objects.get().cantidad, 8)
         self.assertEqual(self.stock(), 2)
@@ -229,7 +229,6 @@ class AnalyticsTests(TestCase):
     def test_horas_en_hora_argentina(self):
         prod = Productos.objects.create(nombre='IPA', precio=100, costo=1, stock=10)
         pedido = Pedidos.objects.create(tipo='BARRA', estado='ENTREGADO')
-        # 22:30 en Buenos Aires = 01:30 UTC del día siguiente
         hora_local = datetime(2026, 12, 18, 22, 30, tzinfo=ZoneInfo('America/Argentina/Buenos_Aires'))
         Pedidos.objects.filter(id=pedido.id).update(fecha_creacion=hora_local)
         DetallePedido.objects.create(pedido=pedido, producto=prod, cantidad=1,
@@ -348,7 +347,7 @@ class ProductoABMTests(TestCase):
         self.client.post(url)
         p.refresh_from_db()
         self.assertFalse(p.activo)
-        tarjeta = reverse('producto_editar', args=[p.id])  # cada tarjeta tiene su link de edición
+        tarjeta = reverse('producto_editar', args=[p.id])
         self.assertNotContains(self.client.get(reverse('producto')), tarjeta)
         self.assertContains(self.client.get(reverse('producto') + '?inactivos=1'), tarjeta)
 
@@ -390,7 +389,6 @@ class CategoriaABMTests(TestCase):
 
 
 class MetodosDelModeloTests(TestCase):
-    """Prueban la lógica del bar directamente sobre los modelos, sin pasar por las páginas."""
 
     def setUp(self):
         self.producto = Productos.objects.create(nombre='IPA', precio=1000, costo=400, stock=5)
@@ -427,11 +425,11 @@ class HistorialStockTests(BaseBarTest):
         return list(MovimientosInventario.objects.order_by('id').values_list('tipo', 'cantidad', 'stock_resultante'))
 
     def test_cada_operacion_del_pedido_queda_registrada(self):
-        self.agregar(4)                                   # venta: 10 -> 6
+        self.agregar(4)
         detalle = DetallePedido.objects.get()
-        self.client.post(reverse('editar_detalle', args=[detalle.id]), {'cantidad': 6})   # venta: 6 -> 4
-        self.client.post(reverse('editar_detalle', args=[detalle.id]), {'cantidad': 5})   # devolución: 4 -> 5
-        self.client.post(reverse('cancelar_pedido', args=[self.pedido.id]))               # devolución: 5 -> 10
+        self.client.post(reverse('editar_detalle', args=[detalle.id]), {'cantidad': 6})
+        self.client.post(reverse('editar_detalle', args=[detalle.id]), {'cantidad': 5})
+        self.client.post(reverse('cancelar_pedido', args=[self.pedido.id]))
 
         self.assertEqual(self.movimientos(), [
             ('VENTA', -4, 6),
@@ -461,7 +459,7 @@ class HistorialStockTests(BaseBarTest):
         self.assertEqual(self.stock(), 7)
         movimiento = MovimientosInventario.objects.get()
         self.assertEqual((movimiento.tipo, movimiento.cantidad), ('PERDIDA', -3))
-        self.assertEqual(movimiento.costo_total, 1200)  # 3 x $400
+        self.assertEqual(movimiento.costo_total, 1200)
 
     def test_perdida_mayor_al_stock(self):
         resp = self.client.post(reverse('ajustar_stock', args=[self.ipa.id]),
@@ -568,7 +566,6 @@ class ReservasTests(TestCase):
         resp = self.client.post(reverse('reserva_nueva'), self.datos(en_minutos=180))
         self.assertContains(resp, 'ya está reservada')
         self.assertEqual(Reservas.objects.count(), 1)
-        # Con más de 2 horas de diferencia sí se puede
         self.client.post(reverse('reserva_nueva'), self.datos(en_minutos=250))
         self.assertEqual(Reservas.objects.count(), 2)
 
@@ -620,3 +617,66 @@ class ObservacionesPedidoTests(BaseBarTest):
         resp = self.client.post(reverse('reserva_llego', args=[reserva.id]))
         pagina = self.client.get(resp.url)
         self.assertContains(pagina, 'Reserva de Ana (5 personas) - Cumpleaños')
+
+
+class PuntosClientesTests(BaseBarTest):
+    def setUp(self):
+        super().setUp()
+        self.cliente = Clientes.objects.create(nombre='Ana')
+        self.pedido.cliente = self.cliente
+        self.pedido.save()
+
+    def puntos(self):
+        self.cliente.refresh_from_db()
+        return self.cliente.puntos
+
+    def test_un_punto_por_pedido_sin_importar_el_monto(self):
+        self.agregar(9)
+        self.assertEqual(self.puntos(), 0)
+        self.client.post(reverse('cerrar_pedido', args=[self.pedido.id]))
+        self.assertEqual(self.puntos(), 1)
+
+        barato = Pedidos.objects.create(cliente=self.cliente, tipo='BARRA')
+        barato.entregar()
+        self.assertEqual(self.puntos(), 2)
+
+    def test_cancelado_no_suma(self):
+        self.agregar(3)
+        self.client.post(reverse('cancelar_pedido', args=[self.pedido.id]))
+        self.assertEqual(self.puntos(), 0)
+
+    def test_entregar_dos_veces_no_suma_dos_veces(self):
+        self.agregar(3)
+        self.client.post(reverse('cerrar_pedido', args=[self.pedido.id]))
+        self.client.post(reverse('cerrar_pedido', args=[self.pedido.id]))
+        self.assertEqual(self.puntos(), 1)
+
+    def test_pedido_sin_cliente_entrega_igual(self):
+        otro = Pedidos.objects.create(tipo='BARRA')
+        otro.entregar()
+        self.assertEqual(otro.estado, 'ENTREGADO')
+
+    def test_recalcular_desde_los_pedidos_viejos(self):
+        Pedidos.objects.create(cliente=self.cliente, estado='ENTREGADO', total=2500)
+        Pedidos.objects.create(cliente=self.cliente, estado='ENTREGADO', total=1999)
+        Pedidos.objects.create(cliente=self.cliente, estado='CANCELADO', total=9000)
+        self.cliente.recalcular_puntos()
+        self.assertEqual(self.puntos(), 2)
+
+    def test_ficha_del_cliente(self):
+        self.agregar(3)
+        self.pedido.refresh_from_db()
+        self.pedido.entregar()
+        resp = self.client.get(reverse('cliente_detalle', args=[self.cliente.id]))
+        self.assertEqual(resp.context['resumen']['cantidad_pedidos'], 1)
+        self.assertEqual(resp.context['resumen']['total_gastado'], 3000)
+        self.assertEqual(list(resp.context['productos_favoritos'])[0]['producto__nombre'], 'IPA')
+
+    def test_ficha_de_cliente_sin_pedidos(self):
+        nuevo = Clientes.objects.create(nombre='Beto')
+        resp = self.client.get(reverse('cliente_detalle', args=[nuevo.id]))
+        self.assertContains(resp, 'Todavía no tiene pedidos entregados')
+
+    def test_ticket_avisa_cuantos_puntos_suma(self):
+        self.agregar(2)
+        self.assertContains(self.client.get(reverse('ticket_pedido', args=[self.pedido.id])), 'suma puntos al entregarse')

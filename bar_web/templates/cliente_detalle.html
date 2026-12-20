@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+
+{% block header %}Cliente: {{ cliente.nombre }}{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <div>
+        <h4 class="mb-0">{{ cliente.nombre }}</h4>
+        <small class="text-muted">
+            {{ cliente.telefono|default:"Sin teléfono" }}
+            · Cliente desde {{ cliente.fecha_registro|date:"d/m/Y"|default:"—" }}
+        </small>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{% url 'cliente' %}" class="btn btn-outline-secondary">Volver</a>
+        <a href="{% url 'editar_cliente' cliente.id %}" class="btn btn-outline-primary">Editar</a>
+    </div>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-md">
+        <div class="card card-body text-center">
+            <div class="small text-muted">Puntos</div>
+            <div class="fs-3 fw-bold">⭐ {{ cliente.puntos|default_if_none:0 }}</div>
+            <div class="small text-muted">{{ puntos_por_pedido }} punto{{ puntos_por_pedido|pluralize }} por pedido entregado</div>
+        </div>
+    </div>
+    <div class="col-md">
+        <div class="card card-body text-center">
+            <div class="small text-muted">Pedidos entregados</div>
+            <div class="fs-3 fw-bold">{{ resumen.cantidad_pedidos }}</div>
+        </div>
+    </div>
+    <div class="col-md">
+        <div class="card card-body text-center">
+            <div class="small text-muted">Total gastado</div>
+            <div class="fs-3 fw-bold">${{ resumen.total_gastado|default:0|floatformat:0 }}</div>
+        </div>
+    </div>
+    <div class="col-md">
+        <div class="card card-body text-center">
+            <div class="small text-muted">Ticket promedio</div>
+            <div class="fs-3 fw-bold">${{ resumen.ticket_promedio|default:0|floatformat:0 }}</div>
+        </div>
+    </div>
+    <div class="col-md">
+        <div class="card card-body text-center">
+            <div class="small text-muted">Última visita</div>
+            <div class="fs-5 fw-bold mt-2">{{ resumen.ultima_visita|date:"d/m/Y"|default:"—" }}</div>
+        </div>
+    </div>
+</div>
+
+<div class="row g-3">
+    <div class="col-md-4">
+        <div class="card h-100">
+            <div class="card-header bg-white">Lo que más pide</div>
+            <ul class="list-group list-group-flush">
+                {% for favorito in productos_favoritos %}
+                <li class="list-group-item d-flex justify-content-between">
+                    <span>{{ favorito.producto__nombre|default:"(producto borrado)" }}</span>
+                    <span class="badge bg-secondary">{{ favorito.unidades }}</span>
+                </li>
+                {% empty %}
+                <li class="list-group-item text-muted">Todavía no tiene pedidos entregados.</li>
+                {% endfor %}
+            </ul>
+        </div>
+    </div>
+    <div class="col-md-8">
+        <div class="card h-100">
+            <div class="card-header bg-white">Últimos pedidos</div>
+            <div class="card-body p-0">
+                <table class="table table-hover align-middle mb-0">
+                    <tbody>
+                        {% for pedido in ultimos_pedidos %}
+                        <tr>
+                            <td><a href="{% url 'ticket_pedido' pedido.id %}">#{{ pedido.id }}</a></td>
+                            <td class="small text-muted">{{ pedido.fecha_creacion|date:"d/m/Y H:i" }}</td>
+                            <td>{{ pedido.get_tipo_display }}{% if pedido.mesa %} · Mesa {{ pedido.mesa.numero }}{% endif %}</td>
+                            <td><span class="badge bg-light text-dark border">{{ pedido.get_estado_display }}</span></td>
+                            <td class="text-end fw-bold">${{ pedido.total|default_if_none:0 }}</td>
+                        </tr>
+                        {% empty %}
+                        <tr><td class="text-muted text-center py-3">Sin pedidos.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

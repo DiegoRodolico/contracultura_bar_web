@@ -5,10 +5,6 @@ from django.db.models import Sum
 from django.utils import timezone
 
 
-# ---------- Errores de negocio ----------
-# Los métodos de los modelos lanzan estos errores cuando algo no se puede hacer.
-# Las vistas los atrapan con try/except y le muestran el mensaje al usuario.
-
 class ErrorDelBar(Exception):
     pass
 
@@ -71,6 +67,8 @@ class Categorias(models.Model):
 
 
 class Clientes(models.Model):
+    PUNTOS_POR_PEDIDO = 1
+
     nombre = models.CharField(max_length=100)
     telefono = models.CharField(max_length=20, blank=True, null=True)
     puntos = models.IntegerField(blank=True, null=True, default=0)
@@ -78,6 +76,15 @@ class Clientes(models.Model):
 
     def __str__(self):
         return self.nombre
+
+    def sumar_puntos_por_pedido(self):
+        self.puntos = (self.puntos or 0) + Clientes.PUNTOS_POR_PEDIDO
+        self.save()
+
+    def recalcular_puntos(self):
+        pedidos_entregados = self.pedidos_set.filter(estado=EstadoPedido.ENTREGADO).count()
+        self.puntos = pedidos_entregados * Clientes.PUNTOS_POR_PEDIDO
+        self.save()
 
 
 class EstadoPedido(models.TextChoices):
@@ -88,11 +95,9 @@ class EstadoPedido(models.TextChoices):
     ENTREGADO = 'ENTREGADO'
 
 
-# frozenset: conjunto fijo, preguntar "¿está adentro?" es instantáneo
 ESTADOS_ABIERTOS = frozenset({EstadoPedido.PENDIENTE, EstadoPedido.PREPARANDO, EstadoPedido.LISTO})
 ESTADOS_CERRADOS = frozenset({EstadoPedido.ENTREGADO, EstadoPedido.CANCELADO})
 
-# Orden de la cocina: Pendiente -> Preparando -> Listo (después de Listo, se entrega)
 SIGUIENTE_ESTADO = {
     EstadoPedido.PENDIENTE: EstadoPedido.PREPARANDO,
     EstadoPedido.PREPARANDO: EstadoPedido.LISTO,
@@ -153,11 +158,8 @@ class EstadoReserva(models.TextChoices):
 
 
 class Reservas(models.Model):
-    # La mesa se marca "Reservada" una hora antes, no desde que se carga la reserva
     ANTICIPACION = timedelta(hours=1)
-    # Si no llegan en este tiempo, la reserva vence sola y la mesa se libera
     TOLERANCIA = timedelta(minutes=30)
-    # Tiempo que se calcula que ocupa una reserva (para no superponer dos en la misma mesa)
     DURACION = timedelta(hours=2)
 
     mesa = models.ForeignKey(Mesas, models.CASCADE)
@@ -181,27 +183,21 @@ class Reservas(models.Model):
 
     @property
     def texto_para_pedido(self):
-        # "Reserva de Pérez (4 personas) - cumpleaños": se copia a las observaciones del pedido
         partes = [f'Reserva de {self.nombre} ({self.personas} personas)', self.observaciones]
         return ' - '.join(parte for parte in partes if parte)
 
     @classmethod
     def actualizar_estado_mesas(cls):
-        # Se llama cada vez que se muestran las mesas, así siempre están al día.
         ahora = timezone.now()
 
-        # 1) Las reservas activas que pasaron la tolerancia vencen ("No vino")
         cls.objects.filter(estado=EstadoReserva.ACTIVA, fecha_hora__lt=ahora - cls.TOLERANCIA).update(
             estado=EstadoReserva.VENCIDA
         )
 
-        # 2) Mesas que tienen una reserva activa dentro de la próxima hora
         mesas_con_reserva_cerca = cls.objects.filter(
             estado=EstadoReserva.ACTIVA, fecha_hora__lte=ahora + cls.ANTICIPACION,
         ).values('mesa_id')
 
-        # 3) Las libres con reserva cerca pasan a Reservada; las Reservadas sin reserva cerca se liberan.
-        #    Las ocupadas no se tocan.
         Mesas.objects.filter(estado=EstadoMesa.LIBRE, id__in=mesas_con_reserva_cerca).update(estado=EstadoMesa.RESERVADA)
         Mesas.objects.filter(estado=EstadoMesa.RESERVADA).exclude(id__in=mesas_con_reserva_cerca).update(estado=EstadoMesa.LIBRE)
 
@@ -213,7 +209,6 @@ class Reservas(models.Model):
         Reservas.actualizar_estado_mesas()
 
     def cumplir(self):
-        # Llegaron: la mesa queda libre para abrirles el pedido
         self._cerrar(EstadoReserva.CUMPLIDA)
 
     def cancelar(self):
@@ -242,23 +237,18 @@ class Pedidos(models.Model):
         return SIGUIENTE_ESTADO.get(self.estado)
 
     def verificar_abierto(self):
-        # Solo los pedidos abiertos se pueden modificar
         if not self.abierto:
             raise PedidoCerrado(self)
 
     def recalcular_total(self):
-        # La suma la hace la base de datos, sin traer las líneas a Python
         self.total = self.detallepedido_set.aggregate(suma=Sum('subtotal'))['suma'] or 0
         self.save()
 
     @transaction.atomic
     def agregar_producto(self, producto, cantidad):
-        # @transaction.atomic: si algo falla a mitad de camino no se guarda nada,
-        # así el stock y el pedido nunca quedan descuadrados.
         self.verificar_abierto()
         producto.descontar_stock(cantidad, pedido=self)
 
-        # Si el producto ya está en el pedido se suma a esa línea; si no, se crea una nueva
         detalle = self.detallepedido_set.filter(producto=producto).first() or DetallePedido(
             pedido=self, producto=producto, cantidad=0, precio_unitario=producto.precio,
         )
@@ -273,7 +263,6 @@ class Pedidos(models.Model):
         self.save()
 
     def cambiar_estado(self, estado_nuevo):
-        # Solo para moverse entre Pendiente, Preparando y Listo
         self.verificar_abierto()
         if estado_nuevo not in ESTADOS_ABIERTOS:
             raise EstadoInvalido(estado_nuevo)
@@ -287,14 +276,15 @@ class Pedidos(models.Model):
         if self.mesa:
             self.mesa.liberar()
 
+    @transaction.atomic
     def entregar(self):
         self.verificar_abierto()
         self._finalizar(EstadoPedido.ENTREGADO)
+        if self.cliente:
+            self.cliente.sumar_puntos_por_pedido()
 
     @transaction.atomic
     def cancelar(self):
-        # Al cancelar se devuelve todo el stock. Como verificar_abierto() corta si ya
-        # estaba cancelado o entregado, el stock nunca se devuelve dos veces.
         self.verificar_abierto()
         for detalle in self.detallepedido_set.filter(producto__isnull=False).select_related('producto'):
             detalle.producto.devolver_stock(detalle.cantidad, pedido=self)
@@ -315,14 +305,10 @@ class Productos(models.Model):
     def __str__(self):
         return self.nombre
 
-    # ---------- Movimientos de stock ----------
-    # Todo cambio de stock pasa por _mover_stock(): cambia el número y deja
-    # registrado el movimiento en el historial (MovimientosInventario).
 
     def _mover_stock(self, cantidad, tipo, pedido=None, motivo=''):
-        # cantidad positiva = entra mercadería, negativa = sale
         if cantidad == 0:
-            return  # no hubo cambio, no hay nada que registrar
+            return
         self.stock = (self.stock or 0) + cantidad
         self.save()
         MovimientosInventario.objects.create(
@@ -351,16 +337,13 @@ class Productos(models.Model):
         self._mover_stock(cantidad, TipoMovimiento.REPOSICION, motivo=motivo)
 
     def registrar_perdida(self, cantidad, motivo):
-        # Roturas, vencimientos, consumo del personal, etc.
         self._verificar_disponible(cantidad)
         self._mover_stock(-cantidad, TipoMovimiento.PERDIDA, motivo=motivo)
 
     def ajustar_a_conteo(self, stock_contado, motivo):
-        # Después de contar la mercadería: deja el stock en lo que realmente hay
         self._mover_stock(stock_contado - (self.stock or 0), TipoMovimiento.AJUSTE, motivo=motivo)
 
     def alternar_activo(self):
-        # Los productos no se borran (están en pedidos viejos): se activan o desactivan
         self.activo = not self.activo
         self.save()
 
@@ -381,7 +364,6 @@ class DetallePedido(models.Model):
         self.pedido.verificar_abierto()
         diferencia = cantidad_nueva - self.cantidad
 
-        # Si sube la cantidad se descuenta stock; si baja, se devuelve
         mover_stock = {True: self.producto.descontar_stock, False: self.producto.devolver_stock}[diferencia > 0]
         mover_stock(abs(diferencia), pedido=self.pedido)
 
@@ -412,8 +394,8 @@ class MovimientosCaja(models.Model):
 class MovimientosInventario(models.Model):
     producto = models.ForeignKey(Productos, models.DO_NOTHING)
     tipo = models.CharField(max_length=20, choices=TipoMovimiento.choices)
-    cantidad = models.IntegerField()  # positiva = entra, negativa = sale
-    stock_resultante = models.IntegerField(blank=True, null=True)  # cómo quedó el stock después
+    cantidad = models.IntegerField()
+    stock_resultante = models.IntegerField(blank=True, null=True)
     pedido = models.ForeignKey(Pedidos, models.SET_NULL, blank=True, null=True)
     motivo = models.CharField(max_length=200, blank=True, null=True)
     costo_unitario = models.DecimalField(max_digits=10, decimal_places=2)
@@ -428,5 +410,4 @@ class MovimientosInventario(models.Model):
 
     @property
     def costo_total(self):
-        # Valor del movimiento en plata (útil para saber cuánto se perdió o se repuso)
         return abs(self.cantidad) * self.costo_unitario

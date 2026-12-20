@@ -2,7 +2,7 @@ from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
 from django.http import HttpResponse
 from django.utils import timezone
-from django.db.models import Count, Sum, F, Q, Case, When, Value, IntegerField, Prefetch
+from django.db.models import Avg, Count, Max, Sum, F, Q, Case, When, Value, IntegerField, Prefetch
 from django.contrib import messages
 from django.db import transaction
 from django.utils.http import url_has_allowed_host_and_scheme, urlencode
@@ -66,15 +66,11 @@ def productos_con_stock_bajo(solo_activos=True):
 
 
 def volver_a_next(request, url_por_defecto):
-    # Vuelve a la página de donde vino el usuario (el campo "next" del formulario).
-    # Solo acepta direcciones de este mismo sitio, para que nadie pueda armar
-    # un link que redirija a una página externa.
     next_url = request.POST.get('next') or request.GET.get('next') or ''
     es_de_este_sitio = url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()})
     if next_url and es_de_este_sitio:
         return redirect(next_url)
     return redirect(url_por_defecto)
-
 
 
 def dashboard(request):
@@ -210,7 +206,6 @@ def reponer_stock(request, producto_id):
     })
 
 
-# Qué método del producto se usa según el tipo de ajuste elegido en el formulario
 ACCION_SEGUN_TIPO_DE_AJUSTE = {
     TipoMovimiento.PERDIDA: Productos.registrar_perdida,
     TipoMovimiento.AJUSTE: Productos.ajustar_a_conteo,
@@ -242,12 +237,10 @@ def ajustar_stock(request, producto_id):
 def historial_stock(request):
     formulario_filtros = filtroHistorialForm(request.GET or None)
 
-    # Si los filtros son inválidos (por ejemplo ?dias=abc) se ignoran
     filtros_elegidos = formulario_filtros.cleaned_data if formulario_filtros.is_valid() else {}
     dias = filtros_elegidos.get('dias') or 30
     desde = timezone.now() - timedelta(days=dias)
 
-    # Solo se aplican los filtros que el usuario completó
     filtros_de_la_consulta = {
         campo: valor for campo, valor in filtros_elegidos.items() if valor and campo != 'dias'
     }
@@ -255,7 +248,6 @@ def historial_stock(request):
         fecha__gte=desde, **filtros_de_la_consulta
     ).select_related('producto', 'pedido')
 
-    # Totales por tipo de movimiento: unidades y valor al costo (lo calcula la base de datos)
     resumen_por_tipo = {
         fila['tipo']: fila
         for fila in movimientos.values('tipo').annotate(
@@ -274,7 +266,6 @@ def historial_stock(request):
 
     pagina = Paginator(movimientos, 50).get_page(request.GET.get('page'))
 
-    # Los filtros actuales, para que la paginación no los pierda
     parametros = request.GET.copy()
     parametros.pop('page', None)
 
@@ -291,7 +282,6 @@ def reservas(request):
     Reservas.actualizar_estado_mesas()
     reservas_activas = Reservas.objects.filter(estado=EstadoReserva.ACTIVA).select_related('mesa')
 
-    # Las de hoy que ya se cerraron (llegaron, se cancelaron o no vinieron), como referencia
     reservas_cerradas_hoy = (
         Reservas.objects.filter(fecha_hora__date=timezone.localdate())
         .exclude(estado=EstadoReserva.ACTIVA)
@@ -305,7 +295,6 @@ def reservas(request):
 
 
 def reserva_nueva(request):
-    # Si viene desde una mesa (?mesa=3), esa mesa ya aparece elegida
     formulario_reserva = reservaForm(request.POST or None, initial={'mesa': request.GET.get('mesa')})
 
     if request.method == 'POST' and formulario_reserva.is_valid():
@@ -345,7 +334,6 @@ def reserva_llego(request, reserva_id):
     reserva_actual = get_object_or_404(Reservas, id=reserva_id)
     try:
         reserva_actual.cumplir()
-        # Se abre el pedido con la mesa elegida y los datos de la reserva en las observaciones
         datos_del_pedido = urlencode({
             'mesa': reserva_actual.mesa_id,
             'observaciones': reserva_actual.texto_para_pedido,
@@ -368,8 +356,35 @@ def reserva_cancelar(request, reserva_id):
 
 
 def cliente(request):
-    cliente = Clientes.objects.all()
+    cliente = Clientes.objects.order_by('-puntos', 'nombre')
     return render(request, 'cliente.html', {'cliente': cliente})
+
+
+def cliente_detalle(request, cliente_id):
+    cliente_actual = get_object_or_404(Clientes, id=cliente_id)
+    pedidos_entregados = cliente_actual.pedidos_set.filter(estado='ENTREGADO')
+
+    resumen = pedidos_entregados.aggregate(
+        cantidad_pedidos=Count('id'),
+        total_gastado=Sum('total'),
+        ticket_promedio=Avg('total'),
+        ultima_visita=Max('fecha_creacion'),
+    )
+
+    productos_favoritos = (
+        DetallePedido.objects.filter(pedido__in=pedidos_entregados)
+        .values('producto__nombre')
+        .annotate(unidades=Sum('cantidad'))
+        .order_by('-unidades')[:5]
+    )
+
+    return render(request, 'cliente_detalle.html', {
+        'cliente': cliente_actual,
+        'resumen': resumen,
+        'productos_favoritos': productos_favoritos,
+        'ultimos_pedidos': cliente_actual.pedidos_set.select_related('mesa').order_by('-fecha_creacion')[:10],
+        'puntos_por_pedido': Clientes.PUNTOS_POR_PEDIDO,
+    })
 
 
 def agregar_cliente(request):
@@ -396,7 +411,6 @@ def eliminar_cliente(request, cliente_id):
     cliente_actual = get_object_or_404(Clientes, id=cliente_id)
     nombre = cliente_actual.nombre
 
-    # Un cliente con pedidos no se puede borrar: los pedidos quedarían sin cliente
     cantidad_pedidos = Pedidos.objects.filter(cliente=cliente_actual).count()
     if cantidad_pedidos > 0:
         messages.error(request, f'No se puede eliminar a "{nombre}": tiene {cantidad_pedidos} pedido(s).')
@@ -489,15 +503,13 @@ def pedido(request):
 
 
 def _mesas_para_grid():
-    # Antes de mostrar las mesas se actualizan las reservas (vencidas, próximas)
     Reservas.actualizar_estado_mesas()
     mesas_qs = list(Mesas.objects.order_by('numero'))
 
-    # Próxima reserva activa de hoy de cada mesa, para mostrarla en la tarjeta
     proxima_reserva = {}
     reservas_de_hoy = Reservas.objects.filter(estado=EstadoReserva.ACTIVA, fecha_hora__date=timezone.localdate())
     for reserva in reservas_de_hoy:
-        proxima_reserva.setdefault(reserva.mesa_id, reserva)  # están ordenadas por hora: queda la primera
+        proxima_reserva.setdefault(reserva.mesa_id, reserva)
 
     cantidad_por_estado = Counter(mesa.estado for mesa in mesas_qs)
 
@@ -523,7 +535,6 @@ def _mesas_para_grid():
 
 
 def iniciar_pedido(request):
-    # ?mesa=5 llega desde "Llegó la reserva": la mesa ya aparece elegida
     formulario_inicial = iniciarPedidoForm(request.POST or None, initial={
         'mesa': request.GET.get('mesa'),
         'observaciones': request.GET.get('observaciones'),
@@ -586,8 +597,6 @@ def editar_detalle(request, detalle_id):
     detalle = get_object_or_404(DetallePedido, id=detalle_id)
     url_ticket = reverse('ticket_pedido', args=[detalle.pedido.id])
 
-    # El formulario se arma con "initial" y no con "instance", así el detalle
-    # conserva su cantidad anterior hasta que cambiar_cantidad() lo actualice
     formulario_editar = editarDetalleForm(request.POST or None, initial={'cantidad': detalle.cantidad})
 
     if not detalle.pedido.abierto:
@@ -652,7 +661,6 @@ def cancelar_pedido(request, pedido_id):
 
 
 def producto(request):
-    # Con ?inactivos=1 se muestran los productos desactivados, para poder reactivarlos
     ver_inactivos = request.GET.get('inactivos') == '1'
     productos = Productos.objects.filter(activo=not ver_inactivos).order_by('nombre')
 
@@ -673,7 +681,6 @@ def producto(request):
 
 
 def producto_nuevo(request):
-    # Si viene desde la página de categorías, la categoría ya aparece elegida
     categoria_elegida = request.GET.get('categoria')
     formulario_producto = productoForm(request.POST or None, initial={'categoria': categoria_elegida})
 
@@ -724,7 +731,6 @@ def producto_activar(request, producto_id):
 def categorias(request):
     lista_categorias = Categorias.objects.all().order_by('nombre')
 
-    # Cuenta productos activos e inactivos de cada categoría en una sola consulta
     lista_categorias = lista_categorias.annotate(
         activos=Count('productos', filter=Q(productos__activo=True)),
         inactivos=Count('productos', filter=Q(productos__activo=False)),
@@ -771,7 +777,6 @@ def categoria_eliminar(request, categoria_id):
     categoria_actual = get_object_or_404(Categorias, id=categoria_id)
     cantidad_productos = categoria_actual.productos_set.count()
 
-    # Solo se borran categorías vacías, para no dejar productos colgados
     if cantidad_productos > 0:
         messages.error(request, f'No se puede eliminar "{categoria_actual.nombre}": tiene {cantidad_productos} '
                                 f'producto(s). Pasalos a otra categoría primero.')
@@ -783,12 +788,11 @@ def categoria_eliminar(request, categoria_id):
 
 
 def analytics_view(request):
-    # Si ponen algo que no es un número (?dias=abc) se usan 30 días
     try:
         dias = int(request.GET.get('dias', 30))
     except ValueError:
         dias = 30
-    dias = min(max(dias, 1), 365)  # entre 1 y 365 días
+    dias = min(max(dias, 1), 365)
     df = obtener_dataframe_ventas(dias=dias)
 
     if df.empty:

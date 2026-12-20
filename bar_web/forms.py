@@ -152,7 +152,6 @@ class productoForm(forms.ModelForm):
 
         producto_ya_existe = self.instance.pk is not None
         if producto_ya_existe:
-            # El stock de un producto existente se cambia desde "Reponer", no desde acá
             del self.fields['stock']
         else:
             self.fields['stock'].required = True
@@ -162,8 +161,6 @@ class productoForm(forms.ModelForm):
         if not nombre:
             raise forms.ValidationError('El nombre no puede estar vacío.')
 
-        # No puede haber dos productos con el mismo nombre (sin importar mayúsculas).
-        # El exclude es para que al editar no choque consigo mismo.
         repetido = Productos.objects.filter(nombre__iexact=nombre).exclude(id=self.instance.id)
         if repetido.exists():
             raise forms.ValidationError('Ya existe un producto con ese nombre.')
@@ -207,7 +204,6 @@ class categoriaForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # Que en la lista se vea el emoji y el nombre: "🍺  Cerveza Artesanal"
         opciones = []
         for emoji, nombre in IconosCategoria.choices:
             opciones.append((emoji, f'{emoji}  {nombre}'))
@@ -225,7 +221,6 @@ class categoriaForm(forms.ModelForm):
 
 
 class ajusteStockForm(forms.Form):
-    # Para descontar pérdidas o corregir el stock después de contar la mercadería
     TIPOS = [
         (TipoMovimiento.PERDIDA, 'Pérdida (rotura, vencido, consumo interno)'),
         (TipoMovimiento.AJUSTE, 'Conteo físico (dejar el stock en lo que realmente hay)'),
@@ -250,7 +245,6 @@ class ajusteStockForm(forms.Form):
 
 
 class filtroHistorialForm(forms.Form):
-    # Filtros del historial de stock. Todos son opcionales.
     producto = forms.ModelChoiceField(
         queryset=Productos.objects.order_by('nombre'),
         required=False,
@@ -316,7 +310,6 @@ class reservaForm(forms.ModelForm):
         if mesa and personas and mesa.capacidad and personas > mesa.capacidad:
             self.add_error('personas', f'La mesa {mesa.numero} es para {mesa.capacidad} personas.')
 
-        # No puede haber otra reserva activa en la misma mesa con menos de 2 horas de diferencia
         if mesa and fecha_hora:
             superpuesta = Reservas.objects.filter(
                 mesa=mesa,
