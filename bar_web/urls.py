@@ -19,6 +19,7 @@ urlpatterns = [
     path('eliminar_detalle/<int:detalle_id>',views.eliminar_detalle, name = 'eliminar_detalle'),
     path('cerrar_pedido/<int:pedido_id>',views.cerrar_pedido, name = 'cerrar_pedido'),
     path('cancelar_pedido/<int:pedido_id>',views.cancelar_pedido, name = 'cancelar_pedido'),
+    path('estado_pedido/<int:pedido_id>',views.cambiar_estado_pedido, name = 'cambiar_estado_pedido'),
     path('producto',views.producto, name = 'producto'),
     path('analytics', views.analytics_view, name='analytics'),
 ]

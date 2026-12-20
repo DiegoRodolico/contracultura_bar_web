@@ -1,4 +1,5 @@
 from django.shortcuts import render, redirect, get_object_or_404
+from django.urls import reverse
 from django.http import HttpResponse
 from django.utils import timezone
 from django.db.models import Sum, F, Q, Case, When, Value, IntegerField, Prefetch
@@ -8,7 +9,7 @@ from django.db import transaction
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 from datetime import timedelta
-from .models import Clientes, Productos, Mesas, Pedidos, Categorias, DetallePedido
+from .models import Clientes, Productos, Mesas, Pedidos, Categorias, DetallePedido, EstadoPedido
 from .forms import clienteForm, pedidoForm, iniciarPedidoForm, editarDetalleForm, reponerStockForm
 import json
 from .analytics import (
@@ -427,6 +428,7 @@ def ticket_pedido(request, pedido_id):
         'formulario_pedido': formulario_pedido,
         'error_stock': error_stock,
         'abierto': abierto,
+        'estados_cocina': [(e, EstadoPedido(e).label) for e in ESTADOS_ABIERTOS],
     })
 
 
@@ -482,6 +484,36 @@ def eliminar_detalle(request, detalle_id):
         detalle.delete()
         recalcular_total(pedido_actual)
     return redirect('ticket_pedido', pedido_id=pedido_actual.id)
+
+
+def _redirect_seguro(request, por_defecto):
+    next_url = request.POST.get('next') or request.GET.get('next') or ''
+    if next_url and url_has_allowed_host_and_scheme(
+        next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+    ):
+        return redirect(next_url)
+    return redirect(por_defecto)
+
+
+@require_POST
+def cambiar_estado_pedido(request, pedido_id):
+    pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
+    por_defecto = reverse('ticket_pedido', args=[pedido_actual.id])
+
+    if not pedido_abierto(pedido_actual):
+        messages.warning(request, f'El pedido #{pedido_actual.id} ya está {pedido_actual.estado.lower()}.')
+        return _redirect_seguro(request, por_defecto)
+
+    nuevo = request.POST.get('estado')
+    if nuevo not in ESTADOS_ABIERTOS:
+        messages.error(request, 'Estado inválido. Para entregar o cancelar usá los botones correspondientes.')
+        return _redirect_seguro(request, por_defecto)
+
+    if nuevo != pedido_actual.estado:
+        pedido_actual.estado = nuevo
+        pedido_actual.save(update_fields=['estado'])
+        messages.success(request, f'Pedido #{pedido_actual.id}: {pedido_actual.get_estado_display()}.')
+    return _redirect_seguro(request, por_defecto)
 
 
 @require_POST

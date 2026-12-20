@@ -96,8 +96,18 @@ class Pedidos(models.Model):
     fecha_creacion = models.DateTimeField(auto_now_add=True, blank=True, null=True)
     fecha_cierre = models.DateTimeField(blank=True, null=True)
 
+    SIGUIENTE_ESTADO = {
+        EstadoPedido.PENDIENTE: EstadoPedido.PREPARANDO,
+        EstadoPedido.PREPARANDO: EstadoPedido.LISTO,
+    }
+
     def __str__(self):
         return f"Pedido #{self.id}"
+
+    @property
+    def siguiente_estado(self):
+        """Próximo estado de cocina (None si está LISTO o ya cerrado)."""
+        return self.SIGUIENTE_ESTADO.get(self.estado)
 
 
 class Productos(models.Model):

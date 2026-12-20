@@ -234,3 +234,60 @@ class AnalyticsTests(TestCase):
         df = obtener_dataframe_ventas(dias=3650)
         self.assertEqual(df.iloc[0]['hora'], 22)
         self.assertEqual(str(df.iloc[0]['dia']), '2026-12-18')
+
+
+class EstadoPedidoTests(BaseBarTest):
+    def cambiar(self, estado, **extra):
+        return self.client.post(
+            reverse('cambiar_estado_pedido', args=[self.pedido.id]), {'estado': estado, **extra}
+        )
+
+    def estado(self):
+        self.pedido.refresh_from_db()
+        return self.pedido.estado
+
+    def test_avanza_pendiente_preparando_listo(self):
+        self.assertEqual(self.pedido.siguiente_estado, 'PREPARANDO')
+        self.cambiar('PREPARANDO')
+        self.assertEqual(self.estado(), 'PREPARANDO')
+        self.assertEqual(self.pedido.siguiente_estado, 'LISTO')
+        self.cambiar('LISTO')
+        self.assertEqual(self.estado(), 'LISTO')
+        self.assertIsNone(self.pedido.siguiente_estado)
+
+    def test_se_puede_volver_atras_para_corregir(self):
+        self.cambiar('LISTO')
+        self.cambiar('PENDIENTE')
+        self.assertEqual(self.estado(), 'PENDIENTE')
+
+    def test_no_permite_entregar_ni_cancelar_por_aca(self):
+        self.agregar(2)
+        for estado in ['ENTREGADO', 'CANCELADO', 'CUALQUIERA']:
+            self.cambiar(estado)
+            self.assertEqual(self.estado(), 'PENDIENTE', estado)
+        self.assertEqual(self.stock(), 8)
+
+    def test_pedido_cerrado_no_cambia(self):
+        self.client.post(reverse('cerrar_pedido', args=[self.pedido.id]))
+        self.cambiar('PREPARANDO')
+        self.assertEqual(self.estado(), 'ENTREGADO')
+
+    def test_solo_post(self):
+        resp = self.client.get(reverse('cambiar_estado_pedido', args=[self.pedido.id]))
+        self.assertEqual(resp.status_code, 405)
+
+    def test_vuelve_a_la_pagina_de_origen(self):
+        resp = self.cambiar('PREPARANDO', next='/pedido?vista=activos')
+        self.assertEqual(resp.url, '/pedido?vista=activos')
+        resp = self.cambiar('LISTO', next='https://otro-sitio.example/')
+        self.assertEqual(resp.url, reverse('ticket_pedido', args=[self.pedido.id]))
+
+    def test_botones_en_pantallas(self):
+        lista = self.client.get(reverse('pedido'))
+        self.assertContains(lista, 'Preparar')
+        ticket = self.client.get(reverse('ticket_pedido', args=[self.pedido.id]))
+        self.assertContains(ticket, 'value="LISTO"')
+
+        self.cambiar('LISTO')
+        lista = self.client.get(reverse('pedido'))
+        self.assertContains(lista, 'Entregar')

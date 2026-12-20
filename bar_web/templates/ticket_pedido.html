@@ -14,6 +14,21 @@
         {% if pedido.mesa %} — Mesa {{ pedido.mesa.numero }}{% endif %}
         {% if pedido.cliente %} — Cliente: {{ pedido.cliente.nombre }}{% endif %}
     </div>
+    {% if abierto %}
+    <div class="card-body border-bottom py-2 d-flex align-items-center gap-2 flex-wrap">
+        <span class="small text-muted">Estado:</span>
+        <form method="post" action="{% url 'cambiar_estado_pedido' pedido.id %}" class="btn-group btn-group-sm" role="group">
+            {% csrf_token %}
+            {% for valor, etiqueta in estados_cocina %}
+            <button type="submit" name="estado" value="{{ valor }}"
+                    class="btn {% if pedido.estado == valor %}btn-primary{% else %}btn-outline-primary{% endif %}"
+                    {% if pedido.estado == valor %}aria-pressed="true"{% endif %}>
+                {{ etiqueta }}
+            </button>
+            {% endfor %}
+        </form>
+    </div>
+    {% endif %}
     <div class="card-body">
 
         {% if detalles %}
