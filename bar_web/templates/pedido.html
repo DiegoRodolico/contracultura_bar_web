@@ -131,11 +131,11 @@
                                     Ver
                                 </a>
                                 {% if vista == 'activos' %}
-                                <a href="{% url 'cancelar_pedido' p.id %}"
-                                   class="btn btn-sm btn-outline-danger"
-                                   onclick="return confirm('¿Cancelar el pedido #{{ p.id }}?');">
-                                    Cancelar
-                                </a>
+                                <form method="post" action="{% url 'cancelar_pedido' p.id %}" class="d-inline"
+                                      onsubmit="return confirm('¿Cancelar el pedido #{{ p.id }}?');">
+                                    {% csrf_token %}
+                                    <button type="submit" class="btn btn-sm btn-outline-danger">Cancelar</button>
+                                </form>
                                 {% endif %}
                             </td>
                         </tr>

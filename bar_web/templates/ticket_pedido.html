@@ -10,6 +10,7 @@
 <div class="card mb-3">
     <div class="card-header">
         Pedido #{{ pedido.id }} — {{ pedido.tipo }}
+        {% if not abierto %}<span class="badge bg-secondary ms-2">{{ pedido.get_estado_display }}</span>{% endif %}
         {% if pedido.mesa %} — Mesa {{ pedido.mesa.numero }}{% endif %}
         {% if pedido.cliente %} — Cliente: {{ pedido.cliente.nombre }}{% endif %}
     </div>
@@ -34,8 +35,14 @@
                     <td>{{ d.precio_unitario }}</td>
                     <td>{{ d.subtotal }}</td>
                     <td>
+                        {% if abierto %}
                         <a href="{% url 'editar_detalle' d.id %}" class="btn btn-sm btn-secondary">Editar</a>
-                        <a href="{% url 'eliminar_detalle' d.id %}" class="btn btn-sm btn-danger">Eliminar</a>
+                        <form method="post" action="{% url 'eliminar_detalle' d.id %}" class="d-inline"
+                              onsubmit="return confirm('¿Quitar {{ d.producto.nombre|escapejs }} del pedido?');">
+                            {% csrf_token %}
+                            <button type="submit" class="btn btn-sm btn-danger">Eliminar</button>
+                        </form>
+                        {% endif %}
                     </td>
                 </tr>
                 {% endfor %}
@@ -53,6 +60,7 @@
     <div class="alert alert-danger">{{ error_stock }}</div>
 {% endif %}
 
+{% if abierto %}
 <div class="card mb-3">
     <div class="card-header">Agregar producto</div>
     <div class="card-body">
@@ -74,11 +82,16 @@
 
 
 
-<a href="{% url 'cerrar_pedido' pedido.id %}" class="btn btn-success">Cerrar Pedido</a>
-<a href="{% url 'cancelar_pedido' pedido.id %}" class="btn btn-danger"
-   onclick="return confirm('¿Cancelar el pedido #{{ pedido.id }}? Esta acción no se puede deshacer.');">
-    Cancelar Pedido
-</a>
+<form method="post" action="{% url 'cerrar_pedido' pedido.id %}" class="d-inline">
+    {% csrf_token %}
+    <button type="submit" class="btn btn-success">Cerrar Pedido</button>
+</form>
+<form method="post" action="{% url 'cancelar_pedido' pedido.id %}" class="d-inline"
+      onsubmit="return confirm('¿Cancelar el pedido #{{ pedido.id }}? Esta acción no se puede deshacer.');">
+    {% csrf_token %}
+    <button type="submit" class="btn btn-danger">Cancelar Pedido</button>
+</form>
+{% endif %}
 <a href="{% url 'pedido' %}" class="btn btn-outline-secondary">Volver a Pedidos</a>
 
 {% endblock %}

@@ -54,6 +54,10 @@ class pedidoForm(forms.ModelForm):
         model = DetallePedido
         fields = ['producto', 'cantidad']
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['producto'].queryset = Productos.objects.filter(activo=True).order_by('nombre')
+
     def clean_cantidad(self):
         cantidad = self.cleaned_data['cantidad']
         if cantidad <= 0:

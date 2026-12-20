@@ -34,11 +34,11 @@
                                 <a href="{% url 'editar_cliente' c.id %}" class="btn btn-sm btn-outline-secondary">
                                     Editar
                                 </a>
-                                <a href="{% url 'eliminar_cliente' c.id %}"
-                                   class="btn btn-sm btn-outline-danger"
-                                   onclick="return confirm('¿Eliminar a {{ c.nombre|escapejs }}?');">
-                                    Eliminar
-                                </a>
+                                <form method="post" action="{% url 'eliminar_cliente' c.id %}" class="d-inline"
+                                      onsubmit="return confirm('¿Eliminar a {{ c.nombre|escapejs }}?');">
+                                    {% csrf_token %}
+                                    <button type="submit" class="btn btn-sm btn-outline-danger">Eliminar</button>
+                                </form>
                             </td>
                         </tr>
                         {% endfor %}

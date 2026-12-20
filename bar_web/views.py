@@ -2,7 +2,11 @@ from django.shortcuts import render, redirect, get_object_or_404
 from django.http import HttpResponse
 from django.utils import timezone
 from django.db.models import Sum, F, Q, Case, When, Value, IntegerField, Prefetch
+from django.db.models.functions import Coalesce
 from django.contrib import messages
+from django.db import transaction
+from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.http import require_POST
 from datetime import timedelta
 from .models import Clientes, Productos, Mesas, Pedidos, Categorias, DetallePedido
 from .forms import clienteForm, pedidoForm, iniciarPedidoForm, editarDetalleForm, reponerStockForm
@@ -40,7 +44,7 @@ def productos_con_stock_bajo(solo_activos=True):
         diferencia=F('stock_minimo') - F('stock'),
     ).filter(
         stock__lte=F('stock_minimo')
-    ).order_by('diferencia', 'nombre')
+    ).order_by('-diferencia', 'nombre')
 
     for p in qs:
         p.nivel = nivel_stock(p.stock, p.stock_minimo)
@@ -50,6 +54,13 @@ def productos_con_stock_bajo(solo_activos=True):
         except TypeError:
             p.margen = 0
     return qs
+
+
+ESTADOS_ABIERTOS = ['PENDIENTE', 'PREPARANDO', 'LISTO']
+
+
+def pedido_abierto(pedido):
+    return pedido.estado in ESTADOS_ABIERTOS
 
 
 def recalcular_total(pedido):
@@ -65,7 +76,7 @@ def dashboard(request):
     inicio_hoy = timezone.make_aware(timezone.datetime.combine(hoy, timezone.datetime.min.time()))
 
     pedidos_hoy = Pedidos.objects.filter(fecha_creacion__gte=inicio_hoy)
-    pedidos_abiertos = pedidos_hoy.exclude(estado__in=['ENTREGADO', 'CANCELADO'])
+    pedidos_abiertos = pedidos_hoy.filter(estado__in=ESTADOS_ABIERTOS)
 
     total_facturado_hoy = pedidos_hoy.filter(estado='ENTREGADO').aggregate(
         s=Sum('total')
@@ -174,7 +185,9 @@ def reponer_stock(request, producto_id):
                 request,
                 f'Stock de "{producto.nombre}" actualizado: {stock_anterior} → {producto.stock}.'
             )
-            if next_url:
+            if next_url and url_has_allowed_host_and_scheme(
+                next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+            ):
                 return redirect(next_url)
             return redirect('stock_critico')
     else:
@@ -218,9 +231,17 @@ def editar_cliente(request, cliente_id):
         'cliente': cliente_actual,
     })
 
+@require_POST
 def eliminar_cliente(request, cliente_id):
     cliente_actual = get_object_or_404(Clientes, id=cliente_id)
     nombre = cliente_actual.nombre
+    cantidad_pedidos = Pedidos.objects.filter(cliente=cliente_actual).count()
+    if cantidad_pedidos:
+        messages.error(
+            request,
+            f'No se puede eliminar a "{nombre}": tiene {cantidad_pedidos} pedido(s) asociados.'
+        )
+        return redirect('cliente')
     cliente_actual.delete()
     messages.success(request, f'Cliente "{nombre}" eliminado.')
     return redirect('cliente')
@@ -254,7 +275,7 @@ def pedido(request):
     q = (request.GET.get('q') or '').strip()
     estado = (request.GET.get('estado') or '').strip()
 
-    activos_estados = ['PENDIENTE', 'PREPARANDO', 'LISTO']
+    activos_estados = ESTADOS_ABIERTOS
     cerrados_estados = ['ENTREGADO', 'CANCELADO']
 
     if vista == 'activos':
@@ -359,51 +380,72 @@ def iniciar_pedido(request):
 
 def ticket_pedido(request, pedido_id):
     pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
+    abierto = pedido_abierto(pedido_actual)
     formulario_pedido = pedidoForm(request.POST or None)
     error_stock = None
 
-    if request.method == 'POST' and formulario_pedido.is_valid():
-        detalle = formulario_pedido.save(commit=False)
-        producto = detalle.producto
-        if producto.stock < detalle.cantidad :
-            error_stock = f"Stock insuficiente de {producto.nombre} (disponible: {producto.stock})"
-        else:
-            producto.stock -= detalle.cantidad
-            producto.save()
-            detalle.pedido = pedido_actual
-            detalle.precio_unitario = detalle.producto.precio
-            detalle.subtotal = detalle.precio_unitario * detalle.cantidad
-            detalle.save()
-
-            recalcular_total(pedido_actual)
+    if request.method == 'POST':
+        if not abierto:
+            messages.error(request, f'El pedido #{pedido_actual.id} está {pedido_actual.estado.lower()}: no se puede modificar.')
             return redirect('ticket_pedido', pedido_id=pedido_actual.id)
 
-    detalles = pedido_actual.detallepedido_set.all()
+        if formulario_pedido.is_valid():
+            with transaction.atomic():
+                detalle = formulario_pedido.save(commit=False)
+                producto = Productos.objects.select_for_update().get(id=detalle.producto_id)
+                disponible = producto.stock or 0
+                if disponible < detalle.cantidad:
+                    error_stock = f"Stock insuficiente de {producto.nombre} (disponible: {disponible})"
+                else:
+                    producto.stock = disponible - detalle.cantidad
+                    producto.save(update_fields=['stock'])
+                    detalle.pedido = pedido_actual
+                    detalle.precio_unitario = producto.precio
+                    detalle.subtotal = detalle.precio_unitario * detalle.cantidad
+                    detalle.save()
+
+                    recalcular_total(pedido_actual)
+                    return redirect('ticket_pedido', pedido_id=pedido_actual.id)
+
+    detalles = pedido_actual.detallepedido_set.select_related('producto')
     return render(request, 'ticket_pedido.html', {
         'pedido': pedido_actual,
         'detalles': detalles,
         'formulario_pedido': formulario_pedido,
         'error_stock': error_stock,
+        'abierto': abierto,
     })
 
 
 def editar_detalle(request, detalle_id):
     detalle = get_object_or_404(DetallePedido, id=detalle_id)
-    formulario_editar = editarDetalleForm(request.POST or None, instance=detalle)
+    if not pedido_abierto(detalle.pedido):
+        messages.error(request, f'El pedido #{detalle.pedido.id} ya está cerrado: no se puede modificar.')
+        return redirect('ticket_pedido', pedido_id=detalle.pedido.id)
+
     cantidad_anterior = detalle.cantidad
+    formulario_editar = editarDetalleForm(request.POST or None, instance=detalle)
 
     if formulario_editar.is_valid():
-        detalle_editado = formulario_editar.save(commit=False)
-        cantidad_nueva = detalle_editado.cantidad
-        diferencia = cantidad_nueva - cantidad_anterior
-        producto = detalle_editado.producto
-        producto.stock -= diferencia
-        producto.save()
-        detalle_editado.subtotal = detalle_editado.precio_unitario * detalle_editado.cantidad
-        detalle_editado.save()
+        with transaction.atomic():
+            detalle_editado = formulario_editar.save(commit=False)
+            diferencia = detalle_editado.cantidad - cantidad_anterior
+            producto = Productos.objects.select_for_update().get(id=detalle_editado.producto_id)
+            disponible = producto.stock or 0
+            if diferencia > disponible:
+                formulario_editar.add_error(
+                    'cantidad',
+                    f'Stock insuficiente de {producto.nombre}: podés sumar hasta {disponible} más '
+                    f'(máximo {cantidad_anterior + disponible}).'
+                )
+            else:
+                producto.stock = disponible - diferencia
+                producto.save(update_fields=['stock'])
+                detalle_editado.subtotal = detalle_editado.precio_unitario * detalle_editado.cantidad
+                detalle_editado.save()
 
-        recalcular_total(detalle.pedido)
-        return redirect('ticket_pedido', pedido_id=detalle.pedido.id)
+                recalcular_total(detalle.pedido)
+                return redirect('ticket_pedido', pedido_id=detalle.pedido.id)
 
     return render(request, 'editar_detalle.html', {
         'formulario_editar': formulario_editar,
@@ -411,21 +453,30 @@ def editar_detalle(request, detalle_id):
     })
 
 
+@require_POST
 def eliminar_detalle(request, detalle_id):
     detalle = get_object_or_404(DetallePedido, id=detalle_id)
-    pedido_id = detalle.pedido.id
-    producto = detalle.producto
-    producto.stock += detalle.cantidad
-    producto.save()
+    pedido_actual = detalle.pedido
+    if not pedido_abierto(pedido_actual):
+        messages.error(request, f'El pedido #{pedido_actual.id} ya está cerrado: no se puede modificar.')
+        return redirect('ticket_pedido', pedido_id=pedido_actual.id)
 
-    detalle.delete()
+    with transaction.atomic():
+        if detalle.producto_id:
+            Productos.objects.filter(id=detalle.producto_id).update(
+                stock=Coalesce(F('stock'), 0) + detalle.cantidad
+            )
+        detalle.delete()
+        recalcular_total(pedido_actual)
+    return redirect('ticket_pedido', pedido_id=pedido_actual.id)
 
-    recalcular_total(get_object_or_404(Pedidos, id=pedido_id))
-    return redirect('ticket_pedido', pedido_id=pedido_id)
 
-
+@require_POST
 def cerrar_pedido(request, pedido_id):
     pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
+    if not pedido_abierto(pedido_actual):
+        messages.warning(request, f'El pedido #{pedido_actual.id} ya estaba {pedido_actual.estado.lower()}.')
+        return redirect('pedido')
     pedido_actual.fecha_cierre = timezone.now()
     pedido_actual.estado = 'ENTREGADO'
     pedido_actual.save()
@@ -436,22 +487,30 @@ def cerrar_pedido(request, pedido_id):
 
     return redirect('pedido')
 
+@require_POST
 def cancelar_pedido(request, pedido_id):
-    pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
+    with transaction.atomic():
+        pedido_actual = get_object_or_404(Pedidos.objects.select_for_update(), id=pedido_id)
+        if not pedido_abierto(pedido_actual):
+            messages.warning(
+                request,
+                f'El pedido #{pedido_actual.id} ya estaba {pedido_actual.estado.lower()}: no se repuso stock.'
+            )
+            return redirect('pedido')
 
-    for detalle in pedido_actual.detallepedido_set.all():
-        producto = detalle.producto
-        if producto:
-            producto.stock = (producto.stock or 0) + detalle.cantidad
-            producto.save()
+        for detalle in pedido_actual.detallepedido_set.all():
+            if detalle.producto_id:
+                Productos.objects.filter(id=detalle.producto_id).update(
+                    stock=Coalesce(F('stock'), 0) + detalle.cantidad
+                )
 
-    pedido_actual.fecha_cierre = timezone.now()
-    pedido_actual.estado = 'CANCELADO'
-    pedido_actual.save()
+        pedido_actual.fecha_cierre = timezone.now()
+        pedido_actual.estado = 'CANCELADO'
+        pedido_actual.save()
 
-    if pedido_actual.mesa:
-        pedido_actual.mesa.estado = 'LIBRE'
-        pedido_actual.mesa.save()
+        if pedido_actual.mesa:
+            pedido_actual.mesa.estado = 'LIBRE'
+            pedido_actual.mesa.save()
 
     messages.info(request, f'Pedido #{pedido_actual.id} cancelado y stock repuesto.')
     return redirect('pedido')
@@ -475,7 +534,11 @@ def producto(request):
     })
 
 def analytics_view(request):
-    dias = int(request.GET.get('dias', 30))
+    try:
+        dias = int(request.GET.get('dias', 30))
+    except (TypeError, ValueError):
+        dias = 30
+    dias = max(1, min(dias, 365))
     df = obtener_dataframe_ventas(dias=dias)
 
     if df.empty:
