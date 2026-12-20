@@ -399,10 +399,23 @@ def ticket_pedido(request, pedido_id):
                 else:
                     producto.stock = disponible - detalle.cantidad
                     producto.save(update_fields=['stock'])
-                    detalle.pedido = pedido_actual
-                    detalle.precio_unitario = producto.precio
-                    detalle.subtotal = detalle.precio_unitario * detalle.cantidad
-                    detalle.save()
+
+                    # Si el producto ya está en el pedido, se suma a esa línea en vez de abrir otra
+                    existente = (
+                        pedido_actual.detallepedido_set.select_for_update()
+                        .filter(producto_id=producto.id)
+                        .order_by('id')
+                        .first()
+                    )
+                    if existente:
+                        existente.cantidad += detalle.cantidad
+                        existente.subtotal = existente.precio_unitario * existente.cantidad
+                        existente.save(update_fields=['cantidad', 'subtotal'])
+                    else:
+                        detalle.pedido = pedido_actual
+                        detalle.precio_unitario = producto.precio
+                        detalle.subtotal = detalle.precio_unitario * detalle.cantidad
+                        detalle.save()
 
                     recalcular_total(pedido_actual)
                     return redirect('ticket_pedido', pedido_id=pedido_actual.id)

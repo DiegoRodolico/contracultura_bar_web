@@ -160,6 +160,31 @@ class AgregarProductoTests(BaseBarTest):
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, 'Stock insuficiente')
 
+    def test_mismo_producto_se_suma_a_la_linea_existente(self):
+        self.agregar(2)
+        self.agregar(3)
+
+        self.assertEqual(DetallePedido.objects.filter(pedido=self.pedido).count(), 1)
+        detalle = DetallePedido.objects.get()
+        self.assertEqual(detalle.cantidad, 5)
+        self.assertEqual(detalle.subtotal, 5000)
+        self.assertEqual(self.stock(), 5)
+        self.pedido.refresh_from_db()
+        self.assertEqual(self.pedido.total, 5000)
+
+    def test_sumar_sin_stock_suficiente_no_toca_la_linea(self):
+        self.agregar(8)
+        resp = self.agregar(3)  # quedan 2
+        self.assertContains(resp, 'Stock insuficiente')
+        self.assertEqual(DetallePedido.objects.get().cantidad, 8)
+        self.assertEqual(self.stock(), 2)
+
+    def test_productos_distintos_van_en_lineas_separadas(self):
+        lager = Productos.objects.create(nombre='Lager', precio=800, costo=300, stock=10)
+        self.agregar(1)
+        self.agregar(1, producto=lager)
+        self.assertEqual(DetallePedido.objects.filter(pedido=self.pedido).count(), 2)
+
     def test_productos_inactivos_no_se_ofrecen(self):
         Productos.objects.create(nombre='Discontinuada', precio=1, costo=1, stock=5, activo=False)
         resp = self.client.get(reverse('ticket_pedido', args=[self.pedido.id]))
