@@ -1,5 +1,0 @@
-Niveles:
-- Agotado (rojo) — stock = 0
-- Crítico (amarillo) — stock ≤ 50% del mínimo
-- Bajo (celeste) — entre 50% del mínimo y el mínimo inclusive
-Ordenado por diferencia descendente (los más críticos primero), y dentro de eso alfabético.
