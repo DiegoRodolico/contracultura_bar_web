@@ -76,6 +76,21 @@
     </div>
 </div>
 
+<div class="card mb-3 {% if pedido.observaciones %}border-warning{% endif %}">
+    <div class="card-header bg-white">📝 Observaciones</div>
+    <div class="card-body">
+        {% if pedido.abierto %}
+        <form method="post" action="{% url 'pedido_observaciones' pedido.id %}" class="d-flex gap-2 align-items-start">
+            {% csrf_token %}
+            {{ formulario_observaciones.observaciones }}
+            <button type="submit" class="btn btn-outline-primary">Guardar</button>
+        </form>
+        {% else %}
+        <p class="mb-0">{{ pedido.observaciones|default:"Sin observaciones."|linebreaksbr }}</p>
+        {% endif %}
+    </div>
+</div>
+
 {% if mensaje_error %}
     <div class="alert alert-danger">{{ mensaje_error }}</div>
 {% endif %}

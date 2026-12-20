@@ -179,6 +179,12 @@ class Reservas(models.Model):
     def activa(self):
         return self.estado == EstadoReserva.ACTIVA
 
+    @property
+    def texto_para_pedido(self):
+        # "Reserva de Pérez (4 personas) - cumpleaños": se copia a las observaciones del pedido
+        partes = [f'Reserva de {self.nombre} ({self.personas} personas)', self.observaciones]
+        return ' - '.join(parte for parte in partes if parte)
+
     @classmethod
     def actualizar_estado_mesas(cls):
         # Se llama cada vez que se muestran las mesas, así siempre están al día.
@@ -260,6 +266,11 @@ class Pedidos(models.Model):
         detalle.calcular_subtotal()
         detalle.save()
         self.recalcular_total()
+
+    def actualizar_observaciones(self, texto):
+        self.verificar_abierto()
+        self.observaciones = texto.strip()
+        self.save()
 
     def cambiar_estado(self, estado_nuevo):
         # Solo para moverse entre Pendiente, Preparando y Listo

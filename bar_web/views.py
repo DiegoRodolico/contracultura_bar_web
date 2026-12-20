@@ -5,7 +5,7 @@ from django.utils import timezone
 from django.db.models import Count, Sum, F, Q, Case, When, Value, IntegerField, Prefetch
 from django.contrib import messages
 from django.db import transaction
-from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils.http import url_has_allowed_host_and_scheme, urlencode
 from django.views.decorators.http import require_POST
 from collections import Counter
 from datetime import timedelta
@@ -17,7 +17,7 @@ from .models import (
 )
 from .forms import (
     clienteForm, pedidoForm, iniciarPedidoForm, editarDetalleForm, reponerStockForm,
-    productoForm, categoriaForm, ajusteStockForm, filtroHistorialForm, reservaForm,
+    productoForm, categoriaForm, ajusteStockForm, filtroHistorialForm, reservaForm, observacionesPedidoForm,
 )
 import json
 from .analytics import (
@@ -345,8 +345,12 @@ def reserva_llego(request, reserva_id):
     reserva_actual = get_object_or_404(Reservas, id=reserva_id)
     try:
         reserva_actual.cumplir()
-        # Se abre el pedido con la mesa de la reserva ya elegida
-        return redirect(f"{reverse('iniciar_pedido')}?mesa={reserva_actual.mesa_id}")
+        # Se abre el pedido con la mesa elegida y los datos de la reserva en las observaciones
+        datos_del_pedido = urlencode({
+            'mesa': reserva_actual.mesa_id,
+            'observaciones': reserva_actual.texto_para_pedido,
+        })
+        return redirect(f"{reverse('iniciar_pedido')}?{datos_del_pedido}")
     except ErrorDelBar as error:
         messages.warning(request, str(error))
         return redirect('reservas')
@@ -520,7 +524,10 @@ def _mesas_para_grid():
 
 def iniciar_pedido(request):
     # ?mesa=5 llega desde "Llegó la reserva": la mesa ya aparece elegida
-    formulario_inicial = iniciarPedidoForm(request.POST or None, initial={'mesa': request.GET.get('mesa')})
+    formulario_inicial = iniciarPedidoForm(request.POST or None, initial={
+        'mesa': request.GET.get('mesa'),
+        'observaciones': request.GET.get('observaciones'),
+    })
     if request.method == 'POST' and formulario_inicial.is_valid():
         pedido_nuevo = formulario_inicial.save()
 
@@ -559,8 +566,20 @@ def ticket_pedido(request, pedido_id):
         'pedido': pedido_actual,
         'detalles': pedido_actual.detallepedido_set.select_related('producto'),
         'formulario_pedido': formulario_pedido,
+        'formulario_observaciones': observacionesPedidoForm(instance=pedido_actual),
         'mensaje_error': mensaje_error,
     })
+
+
+@require_POST
+def pedido_observaciones(request, pedido_id):
+    pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
+    try:
+        pedido_actual.actualizar_observaciones(request.POST.get('observaciones', ''))
+        messages.success(request, 'Observaciones guardadas.')
+    except ErrorDelBar as error:
+        messages.error(request, str(error))
+    return redirect('ticket_pedido', pedido_id=pedido_actual.id)
 
 
 def editar_detalle(request, detalle_id):

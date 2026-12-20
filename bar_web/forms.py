@@ -36,7 +36,7 @@ class clienteForm(forms.ModelForm):
 class iniciarPedidoForm(forms.ModelForm):
     class Meta:
         model = Pedidos
-        fields = ['tipo', 'mesa', 'cliente']
+        fields = ['tipo', 'mesa', 'cliente', 'observaciones']
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -52,6 +52,18 @@ class iniciarPedidoForm(forms.ModelForm):
         if mesa and mesa.estado != 'LIBRE':
             raise forms.ValidationError(f'La mesa {mesa.numero} no está libre ({mesa.get_estado_display()}).')
         return mesa
+
+class observacionesPedidoForm(forms.ModelForm):
+    class Meta:
+        model = Pedidos
+        fields = ['observaciones']
+        widgets = {
+            'observaciones': forms.Textarea(attrs={
+                'class': 'form-control', 'rows': 2,
+                'placeholder': 'Ej: sin cebolla, la burger bien cocida, traer todo junto',
+            }),
+        }
+
 
 class pedidoForm(forms.ModelForm):
     class Meta:

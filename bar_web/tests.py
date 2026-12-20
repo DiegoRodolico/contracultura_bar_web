@@ -542,7 +542,7 @@ class ReservasTests(TestCase):
         self.assertEqual(self.estado_mesa(), 'RESERVADA')
 
         resp = self.client.post(reverse('reserva_llego', args=[reserva.id]))
-        self.assertEqual(resp.url, f"{reverse('iniciar_pedido')}?mesa={self.mesa.id}")
+        self.assertTrue(resp.url.startswith(f"{reverse('iniciar_pedido')}?mesa={self.mesa.id}"))
         self.assertEqual(self.estado_mesa(), 'LIBRE')
 
         pagina = self.client.get(resp.url)
@@ -589,3 +589,34 @@ class ReservasTests(TestCase):
         self.reservar(en_minutos=10)
         resp = self.client.get(reverse('mesas'))
         self.assertContains(resp, 'Pérez')
+
+
+class ObservacionesPedidoTests(BaseBarTest):
+    def test_se_cargan_al_iniciar_el_pedido(self):
+        Mesas.objects.create(numero=9)
+        self.client.post(reverse('iniciar_pedido'), {'tipo': 'BARRA', 'observaciones': 'Sin hielo'})
+        self.assertEqual(Pedidos.objects.latest('id').observaciones, 'Sin hielo')
+
+    def test_se_editan_desde_el_ticket(self):
+        self.client.post(reverse('pedido_observaciones', args=[self.pedido.id]), {'observaciones': '  Sin cebolla '})
+        self.pedido.refresh_from_db()
+        self.assertEqual(self.pedido.observaciones, 'Sin cebolla')
+        self.assertContains(self.client.get(reverse('pedido')), 'title="Sin cebolla"')
+
+    def test_pedido_cerrado_no_se_edita(self):
+        self.client.post(reverse('cerrar_pedido', args=[self.pedido.id]))
+        self.client.post(reverse('pedido_observaciones', args=[self.pedido.id]), {'observaciones': 'x'})
+        self.pedido.refresh_from_db()
+        self.assertFalse(self.pedido.observaciones)
+
+    def test_solo_post(self):
+        resp = self.client.get(reverse('pedido_observaciones', args=[self.pedido.id]))
+        self.assertEqual(resp.status_code, 405)
+
+    def test_la_reserva_pasa_sus_datos_al_pedido(self):
+        mesa = Mesas.objects.create(numero=20, capacidad=6)
+        reserva = Reservas.objects.create(mesa=mesa, nombre='Ana', personas=5, observaciones='Cumpleaños',
+                                          fecha_hora=timezone.now() + timedelta(minutes=5))
+        resp = self.client.post(reverse('reserva_llego', args=[reserva.id]))
+        pagina = self.client.get(resp.url)
+        self.assertContains(pagina, 'Reserva de Ana (5 personas) - Cumpleaños')

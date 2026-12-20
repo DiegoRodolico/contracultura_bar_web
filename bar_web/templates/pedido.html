@@ -95,7 +95,12 @@
                     <tbody>
                         {% for p in pedidos %}
                         <tr>
-                            <td><strong>#{{ p.id }}</strong></td>
+                            <td>
+                                <strong>#{{ p.id }}</strong>
+                                {% if p.observaciones %}
+                                    <span title="{{ p.observaciones }}" class="ms-1" style="cursor: help;">📝</span>
+                                {% endif %}
+                            </td>
                             <td>{{ p.get_tipo_display }}</td>
                             <td>
                                 {% if p.mesa %}

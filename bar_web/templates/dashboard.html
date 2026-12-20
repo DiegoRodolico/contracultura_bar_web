@@ -96,7 +96,10 @@
                         <tbody>
                             {% for p in ultimos_pedidos %}
                             <tr>
-                                <td>{{ p.id }}</td>
+                                <td>
+                                    {{ p.id }}
+                                    {% if p.observaciones %}<span title="{{ p.observaciones }}" style="cursor: help;">📝</span>{% endif %}
+                                </td>
                                 <td>{{ p.get_tipo_display }}</td>
                                 <td>{{ p.mesa|default:"-" }}</td>
                                 <td>{{ p.cliente|default:"-" }}</td>
