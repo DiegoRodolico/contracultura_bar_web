@@ -7,7 +7,7 @@ from django.urls import reverse
 
 from .analytics import obtener_dataframe_ventas
 from .models import (
-    Categorias, Clientes, DetallePedido, Mesas, Pedidos, Productos,
+    Categorias, Clientes, DetallePedido, Mesas, MovimientosInventario, Pedidos, Productos,
     EstadoInvalido, PedidoCerrado, StockInsuficiente,
 )
 from .views import productos_con_stock_bajo
@@ -419,3 +419,77 @@ class MetodosDelModeloTests(TestCase):
     def test_cambiar_estado_invalido(self):
         with self.assertRaises(EstadoInvalido):
             self.pedido.cambiar_estado('ENTREGADO')
+
+
+class HistorialStockTests(BaseBarTest):
+    def movimientos(self):
+        return list(MovimientosInventario.objects.order_by('id').values_list('tipo', 'cantidad', 'stock_resultante'))
+
+    def test_cada_operacion_del_pedido_queda_registrada(self):
+        self.agregar(4)                                   # venta: 10 -> 6
+        detalle = DetallePedido.objects.get()
+        self.client.post(reverse('editar_detalle', args=[detalle.id]), {'cantidad': 6})   # venta: 6 -> 4
+        self.client.post(reverse('editar_detalle', args=[detalle.id]), {'cantidad': 5})   # devolución: 4 -> 5
+        self.client.post(reverse('cancelar_pedido', args=[self.pedido.id]))               # devolución: 5 -> 10
+
+        self.assertEqual(self.movimientos(), [
+            ('VENTA', -4, 6),
+            ('VENTA', -2, 4),
+            ('DEVOLUCION', 1, 5),
+            ('DEVOLUCION', 5, 10),
+        ])
+        self.assertTrue(all(m.pedido_id == self.pedido.id for m in MovimientosInventario.objects.all()))
+
+    def test_editar_sin_cambiar_cantidad_no_registra_nada(self):
+        self.agregar(2)
+        detalle = DetallePedido.objects.get()
+        self.client.post(reverse('editar_detalle', args=[detalle.id]), {'cantidad': 2})
+        self.assertEqual(MovimientosInventario.objects.count(), 1)
+
+    def test_reponer_queda_registrado_con_motivo(self):
+        self.client.post(reverse('reponer_stock', args=[self.ipa.id]),
+                         {'cantidad': 12, 'motivo': 'Compra a cervecería'})
+        movimiento = MovimientosInventario.objects.get()
+        self.assertEqual((movimiento.tipo, movimiento.cantidad, movimiento.stock_resultante), ('REPOSICION', 12, 22))
+        self.assertEqual(movimiento.motivo, 'Compra a cervecería')
+
+    def test_registrar_perdida(self):
+        resp = self.client.post(reverse('ajustar_stock', args=[self.ipa.id]),
+                                {'tipo': 'PERDIDA', 'cantidad': 3, 'motivo': 'Se rompieron'})
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(self.stock(), 7)
+        movimiento = MovimientosInventario.objects.get()
+        self.assertEqual((movimiento.tipo, movimiento.cantidad), ('PERDIDA', -3))
+        self.assertEqual(movimiento.costo_total, 1200)  # 3 x $400
+
+    def test_perdida_mayor_al_stock(self):
+        resp = self.client.post(reverse('ajustar_stock', args=[self.ipa.id]),
+                                {'tipo': 'PERDIDA', 'cantidad': 50, 'motivo': 'x'})
+        self.assertContains(resp, 'Stock insuficiente')
+        self.assertEqual(self.stock(), 10)
+        self.assertFalse(MovimientosInventario.objects.exists())
+
+    def test_ajuste_por_conteo_registra_la_diferencia(self):
+        self.client.post(reverse('ajustar_stock', args=[self.ipa.id]),
+                         {'tipo': 'AJUSTE', 'cantidad': 8, 'motivo': 'Conteo del lunes'})
+        self.assertEqual(self.stock(), 8)
+        self.assertEqual(self.movimientos(), [('AJUSTE', -2, 8)])
+
+    def test_pagina_historial_con_filtros_y_resumen(self):
+        self.agregar(4)
+        self.ipa.reponer(10)
+        lager = Productos.objects.create(nombre='Lager', precio=1, costo=1, stock=5)
+        lager.registrar_perdida(1, 'rota')
+
+        resp = self.client.get(reverse('historial_stock'))
+        self.assertContains(resp, 'Lager')
+        self.assertContains(resp, f'Pedido #{self.pedido.id}')
+
+        resp = self.client.get(reverse('historial_stock'), {'producto': self.ipa.id, 'tipo': 'VENTA'})
+        self.assertEqual(len(resp.context['movimientos']), 1)
+        resumen = {total['etiqueta']: total['unidades'] for total in resp.context['resumen']}
+        self.assertEqual(resumen['Venta'], -4)
+
+    def test_filtros_invalidos_no_rompen(self):
+        resp = self.client.get(reverse('historial_stock'), {'producto': 'abc', 'dias': 'x', 'page': '999'})
+        self.assertEqual(resp.status_code, 200)

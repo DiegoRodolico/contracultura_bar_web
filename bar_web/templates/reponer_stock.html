@@ -102,6 +102,11 @@
                         </div>
 
                         <div class="mb-3">
+                            <label for="{{ form.motivo.id_for_label }}" class="form-label">{{ form.motivo.label }}</label>
+                            {{ form.motivo }}
+                        </div>
+
+                        <div class="mb-3">
                             <label for="{{ form.nuevo_stock_minimo.id_for_label }}" class="form-label">
                                 {{ form.nuevo_stock_minimo.label }}
                             </label>

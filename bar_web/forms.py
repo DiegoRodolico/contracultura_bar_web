@@ -1,5 +1,7 @@
 from django import forms
-from .models import Categorias, Clientes, DetallePedido, IconosCategoria, Pedidos, Mesas, Productos
+from .models import (
+    Categorias, Clientes, DetallePedido, IconosCategoria, Pedidos, Mesas, Productos, TipoMovimiento,
+)
 
 
 class clienteForm(forms.ModelForm):
@@ -82,6 +84,12 @@ class reponerStockForm(forms.Form):
         label='Cantidad a reponer',
         help_text='Se sumará al stock actual.',
         widget=forms.NumberInput(attrs={'class': 'form-control', 'min': '1', 'autofocus': True}),
+    )
+    motivo = forms.CharField(
+        required=False,
+        max_length=200,
+        label='Detalle (opcional)',
+        widget=forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: compra al proveedor'}),
     )
     nuevo_stock_minimo = forms.IntegerField(
         required=False,
@@ -200,3 +208,49 @@ class categoriaForm(forms.ModelForm):
         if repetida.exists():
             raise forms.ValidationError('Ya existe una categoría con ese nombre.')
         return nombre
+
+
+class ajusteStockForm(forms.Form):
+    # Para descontar pérdidas o corregir el stock después de contar la mercadería
+    TIPOS = [
+        (TipoMovimiento.PERDIDA, 'Pérdida (rotura, vencido, consumo interno)'),
+        (TipoMovimiento.AJUSTE, 'Conteo físico (dejar el stock en lo que realmente hay)'),
+    ]
+
+    tipo = forms.ChoiceField(
+        choices=TIPOS,
+        label='Tipo de ajuste',
+        widget=forms.RadioSelect(attrs={'class': 'form-check-input'}),
+    )
+    cantidad = forms.IntegerField(
+        min_value=0,
+        label='Cantidad',
+        help_text='Pérdida: unidades perdidas. Conteo físico: unidades que contaste.',
+        widget=forms.NumberInput(attrs={'class': 'form-control', 'min': '0'}),
+    )
+    motivo = forms.CharField(
+        max_length=200,
+        label='Motivo',
+        widget=forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: se rompieron 2 botellas'}),
+    )
+
+
+class filtroHistorialForm(forms.Form):
+    # Filtros del historial de stock. Todos son opcionales.
+    producto = forms.ModelChoiceField(
+        queryset=Productos.objects.order_by('nombre'),
+        required=False,
+        empty_label='Todos los productos',
+        widget=forms.Select(attrs={'class': 'form-select'}),
+    )
+    tipo = forms.ChoiceField(
+        choices=[('', 'Todos los tipos')] + TipoMovimiento.choices,
+        required=False,
+        widget=forms.Select(attrs={'class': 'form-select'}),
+    )
+    dias = forms.IntegerField(
+        min_value=1,
+        max_value=365,
+        required=False,
+        widget=forms.NumberInput(attrs={'class': 'form-control', 'min': '1', 'max': '365'}),
+    )

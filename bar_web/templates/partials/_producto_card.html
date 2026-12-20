@@ -18,7 +18,9 @@
             <a href="{% url 'producto_editar' p.id %}" class="btn btn-sm btn-outline-secondary">Editar</a>
             {% if p.activo %}
             <a href="{% url 'reponer_stock' p.id %}?next={{ request.get_full_path|urlencode }}" class="btn btn-sm btn-outline-primary">Reponer</a>
+            <a href="{% url 'ajustar_stock' p.id %}" class="btn btn-sm btn-outline-warning" title="Pérdida o conteo físico">Ajustar</a>
             {% endif %}
+            <a href="{% url 'historial_stock' %}?producto={{ p.id }}" class="btn btn-sm btn-outline-dark" title="Historial de stock">📜</a>
             <form method="post" action="{% url 'producto_activar' p.id %}" class="ms-auto"
                   {% if p.activo %}onsubmit="return confirm('¿Sacar {{ p.nombre|escapejs }} de la carta?');"{% endif %}>
                 {% csrf_token %}

@@ -8,13 +8,14 @@ from django.db import transaction
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 from datetime import timedelta
+from django.core.paginator import Paginator
 from .models import (
-    Clientes, Productos, Mesas, Pedidos, Categorias, DetallePedido,
+    Clientes, Productos, Mesas, Pedidos, Categorias, DetallePedido, MovimientosInventario, TipoMovimiento,
     ErrorDelBar, PedidoCerrado, ESTADOS_ABIERTOS, ESTADOS_CERRADOS,
 )
 from .forms import (
     clienteForm, pedidoForm, iniciarPedidoForm, editarDetalleForm, reponerStockForm,
-    productoForm, categoriaForm,
+    productoForm, categoriaForm, ajusteStockForm, filtroHistorialForm,
 )
 import json
 from .analytics import (
@@ -179,10 +180,10 @@ def reponer_stock(request, producto_id):
             cantidad = form.cleaned_data['cantidad']
             nuevo_minimo = form.cleaned_data.get('nuevo_stock_minimo')
 
-            producto.stock = stock_anterior + cantidad
+            producto.reponer(cantidad, motivo=form.cleaned_data['motivo'])
             if nuevo_minimo is not None:
                 producto.stock_minimo = nuevo_minimo
-            producto.save()
+                producto.save()
 
             messages.success(
                 request,
@@ -203,6 +204,83 @@ def reponer_stock(request, producto_id):
         'nivel_label': nivel_label,
         'nivel_color': nivel_color,
         'next_url': next_url,
+    })
+
+
+# Qué método del producto se usa según el tipo de ajuste elegido en el formulario
+ACCION_SEGUN_TIPO_DE_AJUSTE = {
+    TipoMovimiento.PERDIDA: Productos.registrar_perdida,
+    TipoMovimiento.AJUSTE: Productos.ajustar_a_conteo,
+}
+
+
+def ajustar_stock(request, producto_id):
+    producto_actual = get_object_or_404(Productos, id=producto_id)
+    formulario_ajuste = ajusteStockForm(request.POST or None, initial={'tipo': TipoMovimiento.PERDIDA})
+
+    if request.method == 'POST' and formulario_ajuste.is_valid():
+        stock_anterior = producto_actual.stock or 0
+        accion = ACCION_SEGUN_TIPO_DE_AJUSTE[formulario_ajuste.cleaned_data['tipo']]
+        try:
+            accion(producto_actual, formulario_ajuste.cleaned_data['cantidad'], formulario_ajuste.cleaned_data['motivo'])
+            messages.success(request, f'Stock de "{producto_actual.nombre}": {stock_anterior} → {producto_actual.stock}.')
+            return volver_a_next(request, f"{reverse('historial_stock')}?producto={producto_actual.id}")
+        except ErrorDelBar as error:
+            formulario_ajuste.add_error('cantidad', str(error))
+
+    return render(request, 'formulario.html', {
+        'formulario': formulario_ajuste,
+        'titulo': f'Pérdida o ajuste: {producto_actual.nombre} (stock actual: {producto_actual.stock or 0})',
+        'texto_boton': 'Registrar',
+        'url_cancelar': reverse('producto'),
+    })
+
+
+def historial_stock(request):
+    formulario_filtros = filtroHistorialForm(request.GET or None)
+
+    # Si los filtros son inválidos (por ejemplo ?dias=abc) se ignoran
+    filtros_elegidos = formulario_filtros.cleaned_data if formulario_filtros.is_valid() else {}
+    dias = filtros_elegidos.get('dias') or 30
+    desde = timezone.now() - timedelta(days=dias)
+
+    # Solo se aplican los filtros que el usuario completó
+    filtros_de_la_consulta = {
+        campo: valor for campo, valor in filtros_elegidos.items() if valor and campo != 'dias'
+    }
+    movimientos = MovimientosInventario.objects.filter(
+        fecha__gte=desde, **filtros_de_la_consulta
+    ).select_related('producto', 'pedido')
+
+    # Totales por tipo de movimiento: unidades y valor al costo (lo calcula la base de datos)
+    resumen_por_tipo = {
+        fila['tipo']: fila
+        for fila in movimientos.values('tipo').annotate(
+            unidades=Sum('cantidad'),
+            valor=Sum(F('cantidad') * F('costo_unitario')),
+        )
+    }
+    resumen = [
+        {
+            'etiqueta': etiqueta,
+            'unidades': resumen_por_tipo.get(tipo, {}).get('unidades') or 0,
+            'valor': abs(resumen_por_tipo.get(tipo, {}).get('valor') or 0),
+        }
+        for tipo, etiqueta in TipoMovimiento.choices
+    ]
+
+    pagina = Paginator(movimientos, 50).get_page(request.GET.get('page'))
+
+    # Los filtros actuales, para que la paginación no los pierda
+    parametros = request.GET.copy()
+    parametros.pop('page', None)
+
+    return render(request, 'historial_stock.html', {
+        'formulario_filtros': formulario_filtros,
+        'movimientos': pagina,
+        'resumen': resumen,
+        'dias': dias,
+        'parametros': parametros.urlencode(),
     })
 
 
@@ -302,7 +380,6 @@ def pedido(request):
     page_obj = None
     paginated = False
     if vista == 'historial':
-        from django.core.paginator import Paginator
         paginator = Paginator(qs, 20)
         page_number = request.GET.get('page') or 1
         try:

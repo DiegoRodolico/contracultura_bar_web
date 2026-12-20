@@ -92,6 +92,14 @@ SIGUIENTE_ESTADO = {
 }
 
 
+class TipoMovimiento(models.TextChoices):
+    VENTA = 'VENTA', 'Venta'
+    DEVOLUCION = 'DEVOLUCION', 'Devolución'
+    REPOSICION = 'REPOSICION', 'Reposición'
+    PERDIDA = 'PERDIDA', 'Pérdida'
+    AJUSTE = 'AJUSTE', 'Ajuste por conteo'
+
+
 class EstadoMesa(models.TextChoices):
     LIBRE = 'LIBRE'
     OCUPADA = 'OCUPADA'
@@ -166,7 +174,7 @@ class Pedidos(models.Model):
         # @transaction.atomic: si algo falla a mitad de camino no se guarda nada,
         # así el stock y el pedido nunca quedan descuadrados.
         self.verificar_abierto()
-        producto.descontar_stock(cantidad)
+        producto.descontar_stock(cantidad, pedido=self)
 
         # Si el producto ya está en el pedido se suma a esa línea; si no, se crea una nueva
         detalle = self.detallepedido_set.filter(producto=producto).first() or DetallePedido(
@@ -202,7 +210,7 @@ class Pedidos(models.Model):
         # estaba cancelado o entregado, el stock nunca se devuelve dos veces.
         self.verificar_abierto()
         for detalle in self.detallepedido_set.filter(producto__isnull=False).select_related('producto'):
-            detalle.producto.devolver_stock(detalle.cantidad)
+            detalle.producto.devolver_stock(detalle.cantidad, pedido=self)
         self._finalizar(EstadoPedido.CANCELADO)
 
 
@@ -220,17 +228,49 @@ class Productos(models.Model):
     def __str__(self):
         return self.nombre
 
-    def descontar_stock(self, cantidad):
-        # Con cantidad negativa suma stock (sirve al bajar la cantidad de una línea)
+    # ---------- Movimientos de stock ----------
+    # Todo cambio de stock pasa por _mover_stock(): cambia el número y deja
+    # registrado el movimiento en el historial (MovimientosInventario).
+
+    def _mover_stock(self, cantidad, tipo, pedido=None, motivo=''):
+        # cantidad positiva = entra mercadería, negativa = sale
+        if cantidad == 0:
+            return  # no hubo cambio, no hay nada que registrar
+        self.stock = (self.stock or 0) + cantidad
+        self.save()
+        MovimientosInventario.objects.create(
+            producto=self,
+            tipo=tipo,
+            cantidad=cantidad,
+            stock_resultante=self.stock,
+            costo_unitario=self.costo,
+            pedido=pedido,
+            motivo=motivo,
+        )
+
+    def _verificar_disponible(self, cantidad):
         disponible = self.stock or 0
         if cantidad > disponible:
             raise StockInsuficiente(self, disponible)
-        self.stock = disponible - cantidad
-        self.save()
 
-    def devolver_stock(self, cantidad):
-        self.stock = (self.stock or 0) + cantidad
-        self.save()
+    def descontar_stock(self, cantidad, pedido=None):
+        self._verificar_disponible(cantidad)
+        self._mover_stock(-cantidad, TipoMovimiento.VENTA, pedido=pedido)
+
+    def devolver_stock(self, cantidad, pedido=None):
+        self._mover_stock(cantidad, TipoMovimiento.DEVOLUCION, pedido=pedido)
+
+    def reponer(self, cantidad, motivo=''):
+        self._mover_stock(cantidad, TipoMovimiento.REPOSICION, motivo=motivo)
+
+    def registrar_perdida(self, cantidad, motivo):
+        # Roturas, vencimientos, consumo del personal, etc.
+        self._verificar_disponible(cantidad)
+        self._mover_stock(-cantidad, TipoMovimiento.PERDIDA, motivo=motivo)
+
+    def ajustar_a_conteo(self, stock_contado, motivo):
+        # Después de contar la mercadería: deja el stock en lo que realmente hay
+        self._mover_stock(stock_contado - (self.stock or 0), TipoMovimiento.AJUSTE, motivo=motivo)
 
     def alternar_activo(self):
         # Los productos no se borran (están en pedidos viejos): se activan o desactivan
@@ -252,8 +292,12 @@ class DetallePedido(models.Model):
     @transaction.atomic
     def cambiar_cantidad(self, cantidad_nueva):
         self.pedido.verificar_abierto()
-        # Si la diferencia es positiva se descuenta stock; si es negativa, se devuelve
-        self.producto.descontar_stock(cantidad_nueva - self.cantidad)
+        diferencia = cantidad_nueva - self.cantidad
+
+        # Si sube la cantidad se descuenta stock; si baja, se devuelve
+        mover_stock = {True: self.producto.descontar_stock, False: self.producto.devolver_stock}[diferencia > 0]
+        mover_stock(abs(diferencia), pedido=self.pedido)
+
         self.cantidad = cantidad_nueva
         self.calcular_subtotal()
         self.save()
@@ -263,7 +307,7 @@ class DetallePedido(models.Model):
     def quitar(self):
         self.pedido.verificar_abierto()
         if self.producto:
-            self.producto.devolver_stock(self.cantidad)
+            self.producto.devolver_stock(self.cantidad, pedido=self.pedido)
         self.delete()
         self.pedido.recalcular_total()
 
@@ -280,9 +324,22 @@ class MovimientosCaja(models.Model):
 
 class MovimientosInventario(models.Model):
     producto = models.ForeignKey(Productos, models.DO_NOTHING)
-    tipo = models.CharField(max_length=7)
-    cantidad = models.IntegerField()
+    tipo = models.CharField(max_length=20, choices=TipoMovimiento.choices)
+    cantidad = models.IntegerField()  # positiva = entra, negativa = sale
+    stock_resultante = models.IntegerField(blank=True, null=True)  # cómo quedó el stock después
+    pedido = models.ForeignKey(Pedidos, models.SET_NULL, blank=True, null=True)
     motivo = models.CharField(max_length=200, blank=True, null=True)
     costo_unitario = models.DecimalField(max_digits=10, decimal_places=2)
     fecha = models.DateTimeField(auto_now_add=True, blank=True, null=True)
     usuario_id = models.IntegerField(blank=True, null=True)
+
+    class Meta:
+        ordering = ['-fecha', '-id']
+
+    def __str__(self):
+        return f'{self.get_tipo_display()} {self.cantidad:+d} {self.producto}'
+
+    @property
+    def costo_total(self):
+        # Valor del movimiento en plata (útil para saber cuánto se perdió o se repuso)
+        return abs(self.cantidad) * self.costo_unitario
