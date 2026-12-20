@@ -1,6 +1,8 @@
 from django import forms
+from django.utils import timezone
 from .models import (
-    Categorias, Clientes, DetallePedido, IconosCategoria, Pedidos, Mesas, Productos, TipoMovimiento,
+    Categorias, Clientes, DetallePedido, EstadoReserva, IconosCategoria, Pedidos, Mesas, Productos,
+    Reservas, TipoMovimiento,
 )
 
 
@@ -254,3 +256,63 @@ class filtroHistorialForm(forms.Form):
         required=False,
         widget=forms.NumberInput(attrs={'class': 'form-control', 'min': '1', 'max': '365'}),
     )
+
+
+class reservaForm(forms.ModelForm):
+    class Meta:
+        model = Reservas
+        fields = ['mesa', 'fecha_hora', 'nombre', 'telefono', 'personas', 'observaciones']
+        widgets = {
+            'mesa': forms.Select(attrs={'class': 'form-select'}),
+            'fecha_hora': forms.DateTimeInput(
+                attrs={'class': 'form-control', 'type': 'datetime-local'}, format='%Y-%m-%dT%H:%M',
+            ),
+            'nombre': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: Juan Pérez'}),
+            'telefono': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: 11 2345-6789'}),
+            'personas': forms.NumberInput(attrs={'class': 'form-control', 'min': '1'}),
+            'observaciones': forms.Textarea(attrs={'class': 'form-control', 'rows': 2,
+                                                   'placeholder': 'Ej: cumpleaños, silla para bebé'}),
+        }
+        labels = {
+            'fecha_hora': 'Fecha y hora',
+            'nombre': 'A nombre de',
+            'telefono': 'Teléfono',
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['mesa'].queryset = Mesas.objects.order_by('numero')
+
+    def clean_fecha_hora(self):
+        fecha_hora = self.cleaned_data['fecha_hora']
+        if fecha_hora < timezone.now() - Reservas.TOLERANCIA:
+            raise forms.ValidationError('La fecha y hora ya pasó.')
+        return fecha_hora
+
+    def clean_personas(self):
+        personas = self.cleaned_data['personas']
+        if personas < 1:
+            raise forms.ValidationError('Tiene que ser al menos 1 persona.')
+        return personas
+
+    def clean(self):
+        datos = super().clean()
+        mesa = datos.get('mesa')
+        fecha_hora = datos.get('fecha_hora')
+        personas = datos.get('personas')
+
+        if mesa and personas and mesa.capacidad and personas > mesa.capacidad:
+            self.add_error('personas', f'La mesa {mesa.numero} es para {mesa.capacidad} personas.')
+
+        # No puede haber otra reserva activa en la misma mesa con menos de 2 horas de diferencia
+        if mesa and fecha_hora:
+            superpuesta = Reservas.objects.filter(
+                mesa=mesa,
+                estado=EstadoReserva.ACTIVA,
+                fecha_hora__gt=fecha_hora - Reservas.DURACION,
+                fecha_hora__lt=fecha_hora + Reservas.DURACION,
+            ).exclude(id=self.instance.id).first()
+            if superpuesta:
+                self.add_error('fecha_hora', f'La mesa {mesa.numero} ya está reservada a las '
+                                             f'{timezone.localtime(superpuesta.fecha_hora):%H:%M} ({superpuesta.nombre}).')
+        return datos

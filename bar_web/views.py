@@ -7,15 +7,17 @@ from django.contrib import messages
 from django.db import transaction
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
+from collections import Counter
 from datetime import timedelta
 from django.core.paginator import Paginator
 from .models import (
     Clientes, Productos, Mesas, Pedidos, Categorias, DetallePedido, MovimientosInventario, TipoMovimiento,
+    Reservas, EstadoReserva, EstadoMesa,
     ErrorDelBar, PedidoCerrado, ESTADOS_ABIERTOS, ESTADOS_CERRADOS,
 )
 from .forms import (
     clienteForm, pedidoForm, iniciarPedidoForm, editarDetalleForm, reponerStockForm,
-    productoForm, categoriaForm, ajusteStockForm, filtroHistorialForm,
+    productoForm, categoriaForm, ajusteStockForm, filtroHistorialForm, reservaForm,
 )
 import json
 from .analytics import (
@@ -94,6 +96,7 @@ def dashboard(request):
     criticos_count = sum(1 for p in stock_critico_qs if p.nivel == NIVEL_CRITICO)
     bajos_count = sum(1 for p in stock_critico_qs if p.nivel == NIVEL_BAJO)
 
+    Reservas.actualizar_estado_mesas()
     mesas_ocupadas = Mesas.objects.filter(estado='OCUPADA')
     mesas_libres = Mesas.objects.filter(estado='LIBRE').count()
 
@@ -284,6 +287,82 @@ def historial_stock(request):
     })
 
 
+def reservas(request):
+    Reservas.actualizar_estado_mesas()
+    reservas_activas = Reservas.objects.filter(estado=EstadoReserva.ACTIVA).select_related('mesa')
+
+    # Las de hoy que ya se cerraron (llegaron, se cancelaron o no vinieron), como referencia
+    reservas_cerradas_hoy = (
+        Reservas.objects.filter(fecha_hora__date=timezone.localdate())
+        .exclude(estado=EstadoReserva.ACTIVA)
+        .select_related('mesa')
+    )
+
+    return render(request, 'reservas.html', {
+        'reservas_activas': reservas_activas,
+        'reservas_cerradas_hoy': reservas_cerradas_hoy,
+    })
+
+
+def reserva_nueva(request):
+    # Si viene desde una mesa (?mesa=3), esa mesa ya aparece elegida
+    formulario_reserva = reservaForm(request.POST or None, initial={'mesa': request.GET.get('mesa')})
+
+    if request.method == 'POST' and formulario_reserva.is_valid():
+        reserva_nueva = formulario_reserva.save()
+        Reservas.actualizar_estado_mesas()
+        messages.success(request, f'Reserva de {reserva_nueva.nombre} guardada.')
+        return redirect('reservas')
+
+    return render(request, 'formulario.html', {
+        'formulario': formulario_reserva,
+        'titulo': 'Nueva reserva',
+        'texto_boton': 'Guardar reserva',
+        'url_cancelar': reverse('reservas'),
+    })
+
+
+def reserva_editar(request, reserva_id):
+    reserva_actual = get_object_or_404(Reservas, id=reserva_id, estado=EstadoReserva.ACTIVA)
+    formulario_reserva = reservaForm(request.POST or None, instance=reserva_actual)
+
+    if request.method == 'POST' and formulario_reserva.is_valid():
+        formulario_reserva.save()
+        Reservas.actualizar_estado_mesas()
+        messages.success(request, f'Reserva de {reserva_actual.nombre} actualizada.')
+        return redirect('reservas')
+
+    return render(request, 'formulario.html', {
+        'formulario': formulario_reserva,
+        'titulo': f'Editar reserva de {reserva_actual.nombre}',
+        'texto_boton': 'Guardar cambios',
+        'url_cancelar': reverse('reservas'),
+    })
+
+
+@require_POST
+def reserva_llego(request, reserva_id):
+    reserva_actual = get_object_or_404(Reservas, id=reserva_id)
+    try:
+        reserva_actual.cumplir()
+        # Se abre el pedido con la mesa de la reserva ya elegida
+        return redirect(f"{reverse('iniciar_pedido')}?mesa={reserva_actual.mesa_id}")
+    except ErrorDelBar as error:
+        messages.warning(request, str(error))
+        return redirect('reservas')
+
+
+@require_POST
+def reserva_cancelar(request, reserva_id):
+    reserva_actual = get_object_or_404(Reservas, id=reserva_id)
+    try:
+        reserva_actual.cancelar()
+        messages.info(request, f'Reserva de {reserva_actual.nombre} cancelada.')
+    except ErrorDelBar as error:
+        messages.warning(request, str(error))
+    return redirect('reservas')
+
+
 def cliente(request):
     cliente = Clientes.objects.all()
     return render(request, 'cliente.html', {'cliente': cliente})
@@ -406,34 +485,42 @@ def pedido(request):
 
 
 def _mesas_para_grid():
-    mesas_qs = Mesas.objects.all().order_by('numero')
-    mesas = []
-    mesas_libres = 0
-    mesas_ocupadas = 0
-    mesas_reservadas = 0
+    # Antes de mostrar las mesas se actualizan las reservas (vencidas, próximas)
+    Reservas.actualizar_estado_mesas()
+    mesas_qs = list(Mesas.objects.order_by('numero'))
 
-    for mesa in mesas_qs:
-        if mesa.estado == 'OCUPADA':
-            mesas_ocupadas += 1
-        elif mesa.estado == 'RESERVADA':
-            mesas_reservadas += 1
-        else:
-            mesas_libres += 1
+    # Próxima reserva activa de hoy de cada mesa, para mostrarla en la tarjeta
+    proxima_reserva = {}
+    reservas_de_hoy = Reservas.objects.filter(estado=EstadoReserva.ACTIVA, fecha_hora__date=timezone.localdate())
+    for reserva in reservas_de_hoy:
+        proxima_reserva.setdefault(reserva.mesa_id, reserva)  # están ordenadas por hora: queda la primera
 
-        mesas.append({
+    cantidad_por_estado = Counter(mesa.estado for mesa in mesas_qs)
+
+    mesas = [
+        {
             'obj': mesa,
             'id': mesa.id,
             'numero': mesa.numero,
             'estado': mesa.estado,
             'ubicacion': mesa.get_ubicacion_display(),
             'capacidad': mesa.capacidad,
-        })
+            'reserva': proxima_reserva.get(mesa.id),
+        }
+        for mesa in mesas_qs
+    ]
 
-    return mesas, mesas_libres, mesas_ocupadas, mesas_reservadas
+    return (
+        mesas,
+        cantidad_por_estado[EstadoMesa.LIBRE],
+        cantidad_por_estado[EstadoMesa.OCUPADA],
+        cantidad_por_estado[EstadoMesa.RESERVADA],
+    )
 
 
 def iniciar_pedido(request):
-    formulario_inicial = iniciarPedidoForm(request.POST or None)
+    # ?mesa=5 llega desde "Llegó la reserva": la mesa ya aparece elegida
+    formulario_inicial = iniciarPedidoForm(request.POST or None, initial={'mesa': request.GET.get('mesa')})
     if request.method == 'POST' and formulario_inicial.is_valid():
         pedido_nuevo = formulario_inicial.save()
 

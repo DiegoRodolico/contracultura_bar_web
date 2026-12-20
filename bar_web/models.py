@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from django.db import models, transaction
 from django.db.models import Sum
 from django.utils import timezone
@@ -19,6 +21,11 @@ class PedidoCerrado(ErrorDelBar):
 class StockInsuficiente(ErrorDelBar):
     def __init__(self, producto, disponible):
         super().__init__(f'Stock insuficiente de {producto.nombre} (disponible: {disponible})')
+
+
+class ReservaNoActiva(ErrorDelBar):
+    def __init__(self, reserva):
+        super().__init__(f'La reserva de {reserva.nombre} ya está {reserva.get_estado_display().lower()}.')
 
 
 class EstadoInvalido(ErrorDelBar):
@@ -136,6 +143,75 @@ class TipoPedido(models.TextChoices):
     MESA = 'MESA'
     BARRA = 'BARRA'
     PARA_LLEVAR = 'PARA LLEVAR'
+
+
+class EstadoReserva(models.TextChoices):
+    ACTIVA = 'ACTIVA', 'Activa'
+    CUMPLIDA = 'CUMPLIDA', 'Cumplida'
+    CANCELADA = 'CANCELADA', 'Cancelada'
+    VENCIDA = 'VENCIDA', 'No vino'
+
+
+class Reservas(models.Model):
+    # La mesa se marca "Reservada" una hora antes, no desde que se carga la reserva
+    ANTICIPACION = timedelta(hours=1)
+    # Si no llegan en este tiempo, la reserva vence sola y la mesa se libera
+    TOLERANCIA = timedelta(minutes=30)
+    # Tiempo que se calcula que ocupa una reserva (para no superponer dos en la misma mesa)
+    DURACION = timedelta(hours=2)
+
+    mesa = models.ForeignKey(Mesas, models.CASCADE)
+    nombre = models.CharField(max_length=100)
+    telefono = models.CharField(max_length=20, blank=True)
+    personas = models.PositiveSmallIntegerField(default=2)
+    fecha_hora = models.DateTimeField()
+    observaciones = models.TextField(blank=True)
+    estado = models.CharField(max_length=10, choices=EstadoReserva.choices, default=EstadoReserva.ACTIVA)
+    fecha_creacion = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['fecha_hora']
+
+    def __str__(self):
+        return f'Reserva de {self.nombre} - Mesa {self.mesa.numero} - {self.fecha_hora:%d/%m %H:%M}'
+
+    @property
+    def activa(self):
+        return self.estado == EstadoReserva.ACTIVA
+
+    @classmethod
+    def actualizar_estado_mesas(cls):
+        # Se llama cada vez que se muestran las mesas, así siempre están al día.
+        ahora = timezone.now()
+
+        # 1) Las reservas activas que pasaron la tolerancia vencen ("No vino")
+        cls.objects.filter(estado=EstadoReserva.ACTIVA, fecha_hora__lt=ahora - cls.TOLERANCIA).update(
+            estado=EstadoReserva.VENCIDA
+        )
+
+        # 2) Mesas que tienen una reserva activa dentro de la próxima hora
+        mesas_con_reserva_cerca = cls.objects.filter(
+            estado=EstadoReserva.ACTIVA, fecha_hora__lte=ahora + cls.ANTICIPACION,
+        ).values('mesa_id')
+
+        # 3) Las libres con reserva cerca pasan a Reservada; las Reservadas sin reserva cerca se liberan.
+        #    Las ocupadas no se tocan.
+        Mesas.objects.filter(estado=EstadoMesa.LIBRE, id__in=mesas_con_reserva_cerca).update(estado=EstadoMesa.RESERVADA)
+        Mesas.objects.filter(estado=EstadoMesa.RESERVADA).exclude(id__in=mesas_con_reserva_cerca).update(estado=EstadoMesa.LIBRE)
+
+    def _cerrar(self, estado_final):
+        if not self.activa:
+            raise ReservaNoActiva(self)
+        self.estado = estado_final
+        self.save()
+        Reservas.actualizar_estado_mesas()
+
+    def cumplir(self):
+        # Llegaron: la mesa queda libre para abrirles el pedido
+        self._cerrar(EstadoReserva.CUMPLIDA)
+
+    def cancelar(self):
+        self._cerrar(EstadoReserva.CANCELADA)
 
 
 class Pedidos(models.Model):

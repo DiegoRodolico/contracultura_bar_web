@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+
+{% block header %}Reservas{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <div>
+        <h4 class="mb-0">📅 Reservas</h4>
+        <small class="text-muted">
+            La mesa se marca como reservada 1 hora antes. Si no llegan en 30 minutos, la reserva vence sola.
+        </small>
+    </div>
+    <div class="d-flex gap-2">
+        <a href="{% url 'mesas' %}" class="btn btn-outline-secondary">Ver mesas</a>
+        <a href="{% url 'reserva_nueva' %}" class="btn btn-primary">+ Nueva reserva</a>
+    </div>
+</div>
+
+{% regroup reservas_activas by fecha_hora.date as reservas_por_dia %}
+
+{% for dia in reservas_por_dia %}
+<div class="card mb-3">
+    <div class="card-header bg-white fw-semibold">{{ dia.grouper|date:"l d/m/Y"|capfirst }}</div>
+    <div class="card-body p-0">
+        <table class="table table-hover align-middle mb-0">
+            <tbody>
+                {% for reserva in dia.list %}
+                <tr>
+                    <td style="width: 80px;" class="fs-5 fw-bold">{{ reserva.fecha_hora|time:"H:i" }}</td>
+                    <td>
+                        <div class="fw-semibold">{{ reserva.nombre }}</div>
+                        <div class="small text-muted">
+                            {{ reserva.personas }} persona{{ reserva.personas|pluralize }}
+                            {% if reserva.telefono %} · {{ reserva.telefono }}{% endif %}
+                            {% if reserva.observaciones %} · {{ reserva.observaciones }}{% endif %}
+                        </div>
+                    </td>
+                    <td>
+                        Mesa {{ reserva.mesa.numero }}
+                        <span class="small text-muted">({{ reserva.mesa.get_ubicacion_display }})</span>
+                    </td>
+                    <td class="text-end">
+                        <form method="post" action="{% url 'reserva_llego' reserva.id %}" class="d-inline">
+                            {% csrf_token %}
+                            <button type="submit" class="btn btn-sm btn-success">Llegó → abrir pedido</button>
+                        </form>
+                        <a href="{% url 'reserva_editar' reserva.id %}" class="btn btn-sm btn-outline-secondary">Editar</a>
+                        <form method="post" action="{% url 'reserva_cancelar' reserva.id %}" class="d-inline"
+                              onsubmit="return confirm('¿Cancelar la reserva de {{ reserva.nombre|escapejs }}?');">
+                            {% csrf_token %}
+                            <button type="submit" class="btn btn-sm btn-outline-danger">Cancelar</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% empty %}
+<div class="card card-body text-center text-muted py-5 mb-3">No hay reservas pendientes.</div>
+{% endfor %}
+
+{% if reservas_cerradas_hoy %}
+<h6 class="text-muted mt-4">Cerradas hoy</h6>
+<ul class="list-group">
+    {% for reserva in reservas_cerradas_hoy %}
+    <li class="list-group-item d-flex justify-content-between small">
+        <span>{{ reserva.fecha_hora|time:"H:i" }} · {{ reserva.nombre }} · Mesa {{ reserva.mesa.numero }}</span>
+        <span class="badge bg-secondary">{{ reserva.get_estado_display }}</span>
+    </li>
+    {% endfor %}
+</ul>
+{% endif %}
+{% endblock %}

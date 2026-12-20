@@ -1,14 +1,15 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from django.contrib.messages import get_messages
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from .analytics import obtener_dataframe_ventas
 from .models import (
-    Categorias, Clientes, DetallePedido, Mesas, MovimientosInventario, Pedidos, Productos,
-    EstadoInvalido, PedidoCerrado, StockInsuficiente,
+    Categorias, Clientes, DetallePedido, Mesas, MovimientosInventario, Pedidos, Productos, Reservas,
+    EstadoInvalido, PedidoCerrado, ReservaNoActiva, StockInsuficiente,
 )
 from .views import productos_con_stock_bajo
 
@@ -493,3 +494,98 @@ class HistorialStockTests(BaseBarTest):
     def test_filtros_invalidos_no_rompen(self):
         resp = self.client.get(reverse('historial_stock'), {'producto': 'abc', 'dias': 'x', 'page': '999'})
         self.assertEqual(resp.status_code, 200)
+
+
+class ReservasTests(TestCase):
+    def setUp(self):
+        self.mesa = Mesas.objects.create(numero=3, capacidad=4)
+        self.ahora = timezone.now()
+
+    def reservar(self, en_minutos, **extra):
+        return Reservas.objects.create(
+            mesa=self.mesa, nombre='Pérez', fecha_hora=self.ahora + timedelta(minutes=en_minutos), **extra,
+        )
+
+    def estado_mesa(self):
+        Reservas.actualizar_estado_mesas()
+        self.mesa.refresh_from_db()
+        return self.mesa.estado
+
+    def datos(self, en_minutos=120, **extra):
+        fecha = timezone.localtime(self.ahora + timedelta(minutes=en_minutos))
+        base = {'mesa': self.mesa.id, 'fecha_hora': fecha.strftime('%Y-%m-%dT%H:%M'),
+                'nombre': 'Gómez', 'telefono': '', 'personas': 2, 'observaciones': ''}
+        base.update(extra)
+        return base
+
+    def test_mesa_se_reserva_recien_una_hora_antes(self):
+        self.reservar(en_minutos=180)
+        self.assertEqual(self.estado_mesa(), 'LIBRE')
+        Reservas.objects.update(fecha_hora=self.ahora + timedelta(minutes=45))
+        self.assertEqual(self.estado_mesa(), 'RESERVADA')
+
+    def test_si_no_llegan_vence_y_se_libera(self):
+        reserva = self.reservar(en_minutos=10)
+        self.assertEqual(self.estado_mesa(), 'RESERVADA')
+        Reservas.objects.update(fecha_hora=self.ahora - timedelta(minutes=40))
+        self.assertEqual(self.estado_mesa(), 'LIBRE')
+        reserva.refresh_from_db()
+        self.assertEqual(reserva.estado, 'VENCIDA')
+
+    def test_mesa_ocupada_no_se_toca(self):
+        self.mesa.ocupar()
+        self.reservar(en_minutos=10)
+        self.assertEqual(self.estado_mesa(), 'OCUPADA')
+
+    def test_llego_libera_la_mesa_y_abre_pedido_con_esa_mesa(self):
+        reserva = self.reservar(en_minutos=5)
+        self.assertEqual(self.estado_mesa(), 'RESERVADA')
+
+        resp = self.client.post(reverse('reserva_llego', args=[reserva.id]))
+        self.assertEqual(resp.url, f"{reverse('iniciar_pedido')}?mesa={self.mesa.id}")
+        self.assertEqual(self.estado_mesa(), 'LIBRE')
+
+        pagina = self.client.get(resp.url)
+        self.assertContains(pagina, f'name="mesa" id="id_mesa" value="{self.mesa.id}"')
+
+        self.client.post(reverse('iniciar_pedido'), {'tipo': 'MESA', 'mesa': self.mesa.id})
+        self.assertEqual(self.estado_mesa(), 'OCUPADA')
+
+    def test_cancelar_libera_la_mesa_y_no_se_cancela_dos_veces(self):
+        reserva = self.reservar(en_minutos=5)
+        self.client.post(reverse('reserva_cancelar', args=[reserva.id]))
+        self.assertEqual(self.estado_mesa(), 'LIBRE')
+        with self.assertRaises(ReservaNoActiva):
+            Reservas.objects.get(id=reserva.id).cancelar()
+
+    def test_crear_reserva_desde_el_formulario(self):
+        resp = self.client.post(reverse('reserva_nueva'), self.datos())
+        self.assertRedirects(resp, reverse('reservas'))
+        self.assertContains(self.client.get(reverse('reservas')), 'Gómez')
+
+    def test_no_acepta_reservas_superpuestas(self):
+        self.reservar(en_minutos=120)
+        resp = self.client.post(reverse('reserva_nueva'), self.datos(en_minutos=180))
+        self.assertContains(resp, 'ya está reservada')
+        self.assertEqual(Reservas.objects.count(), 1)
+        # Con más de 2 horas de diferencia sí se puede
+        self.client.post(reverse('reserva_nueva'), self.datos(en_minutos=250))
+        self.assertEqual(Reservas.objects.count(), 2)
+
+    def test_no_acepta_mas_personas_que_la_capacidad(self):
+        resp = self.client.post(reverse('reserva_nueva'), self.datos(personas=6))
+        self.assertContains(resp, 'es para 4 personas')
+
+    def test_no_acepta_fechas_pasadas(self):
+        resp = self.client.post(reverse('reserva_nueva'), self.datos(en_minutos=-120))
+        self.assertContains(resp, 'ya pasó')
+
+    def test_editar_no_choca_consigo_misma(self):
+        reserva = self.reservar(en_minutos=120)
+        resp = self.client.post(reverse('reserva_editar', args=[reserva.id]), self.datos(en_minutos=150))
+        self.assertRedirects(resp, reverse('reservas'))
+
+    def test_la_tarjeta_de_la_mesa_muestra_la_reserva(self):
+        self.reservar(en_minutos=10)
+        resp = self.client.get(reverse('mesas'))
+        self.assertContains(resp, 'Pérez')
