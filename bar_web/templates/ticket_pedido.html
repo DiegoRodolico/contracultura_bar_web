@@ -10,22 +10,27 @@
 <div class="card mb-3">
     <div class="card-header">
         Pedido #{{ pedido.id }} — {{ pedido.tipo }}
-        {% if not abierto %}<span class="badge bg-secondary ms-2">{{ pedido.get_estado_display }}</span>{% endif %}
+        {% if not pedido.abierto %}<span class="badge bg-secondary ms-2">{{ pedido.get_estado_display }}</span>{% endif %}
         {% if pedido.mesa %} — Mesa {{ pedido.mesa.numero }}{% endif %}
         {% if pedido.cliente %} — Cliente: {{ pedido.cliente.nombre }}{% endif %}
     </div>
-    {% if abierto %}
+    {% if pedido.abierto %}
     <div class="card-body border-bottom py-2 d-flex align-items-center gap-2 flex-wrap">
         <span class="small text-muted">Estado:</span>
         <form method="post" action="{% url 'cambiar_estado_pedido' pedido.id %}" class="btn-group btn-group-sm" role="group">
             {% csrf_token %}
-            {% for valor, etiqueta in estados_cocina %}
-            <button type="submit" name="estado" value="{{ valor }}"
-                    class="btn {% if pedido.estado == valor %}btn-primary{% else %}btn-outline-primary{% endif %}"
-                    {% if pedido.estado == valor %}aria-pressed="true"{% endif %}>
-                {{ etiqueta }}
+            <button type="submit" name="estado" value="PENDIENTE"
+                    class="btn {% if pedido.estado == 'PENDIENTE' %}btn-primary{% else %}btn-outline-primary{% endif %}">
+                Pendiente
             </button>
-            {% endfor %}
+            <button type="submit" name="estado" value="PREPARANDO"
+                    class="btn {% if pedido.estado == 'PREPARANDO' %}btn-primary{% else %}btn-outline-primary{% endif %}">
+                Preparando
+            </button>
+            <button type="submit" name="estado" value="LISTO"
+                    class="btn {% if pedido.estado == 'LISTO' %}btn-primary{% else %}btn-outline-primary{% endif %}">
+                Listo
+            </button>
         </form>
     </div>
     {% endif %}
@@ -50,7 +55,7 @@
                     <td>{{ d.precio_unitario }}</td>
                     <td>{{ d.subtotal }}</td>
                     <td>
-                        {% if abierto %}
+                        {% if pedido.abierto %}
                         <a href="{% url 'editar_detalle' d.id %}" class="btn btn-sm btn-secondary">Editar</a>
                         <form method="post" action="{% url 'eliminar_detalle' d.id %}" class="d-inline"
                               onsubmit="return confirm('¿Quitar {{ d.producto.nombre|escapejs }} del pedido?');">
@@ -71,11 +76,11 @@
     </div>
 </div>
 
-{% if error_stock %}
-    <div class="alert alert-danger">{{ error_stock }}</div>
+{% if mensaje_error %}
+    <div class="alert alert-danger">{{ mensaje_error }}</div>
 {% endif %}
 
-{% if abierto %}
+{% if pedido.abierto %}
 <div class="card mb-3">
     <div class="card-header">Agregar producto</div>
     <div class="card-body">

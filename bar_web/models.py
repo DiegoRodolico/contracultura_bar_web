@@ -1,4 +1,29 @@
-from django.db import models
+from django.db import models, transaction
+from django.db.models import Sum
+from django.utils import timezone
+
+
+# ---------- Errores de negocio ----------
+# Los métodos de los modelos lanzan estos errores cuando algo no se puede hacer.
+# Las vistas los atrapan con try/except y le muestran el mensaje al usuario.
+
+class ErrorDelBar(Exception):
+    pass
+
+
+class PedidoCerrado(ErrorDelBar):
+    def __init__(self, pedido):
+        super().__init__(f'El pedido #{pedido.id} ya está {pedido.get_estado_display().lower()}: no se puede modificar.')
+
+
+class StockInsuficiente(ErrorDelBar):
+    def __init__(self, producto, disponible):
+        super().__init__(f'Stock insuficiente de {producto.nombre} (disponible: {disponible})')
+
+
+class EstadoInvalido(ErrorDelBar):
+    def __init__(self, estado):
+        super().__init__(f'"{estado}" no es un estado válido. Para entregar o cancelar usá sus botones.')
 
 
 class Cajas(models.Model):
@@ -56,6 +81,17 @@ class EstadoPedido(models.TextChoices):
     ENTREGADO = 'ENTREGADO'
 
 
+# frozenset: conjunto fijo, preguntar "¿está adentro?" es instantáneo
+ESTADOS_ABIERTOS = frozenset({EstadoPedido.PENDIENTE, EstadoPedido.PREPARANDO, EstadoPedido.LISTO})
+ESTADOS_CERRADOS = frozenset({EstadoPedido.ENTREGADO, EstadoPedido.CANCELADO})
+
+# Orden de la cocina: Pendiente -> Preparando -> Listo (después de Listo, se entrega)
+SIGUIENTE_ESTADO = {
+    EstadoPedido.PENDIENTE: EstadoPedido.PREPARANDO,
+    EstadoPedido.PREPARANDO: EstadoPedido.LISTO,
+}
+
+
 class EstadoMesa(models.TextChoices):
     LIBRE = 'LIBRE'
     OCUPADA = 'OCUPADA'
@@ -79,6 +115,14 @@ class Mesas(models.Model):
     def __str__(self):
         return f"Mesa N° {self.numero}"
 
+    def ocupar(self):
+        self.estado = EstadoMesa.OCUPADA
+        self.save()
+
+    def liberar(self):
+        self.estado = EstadoMesa.LIBRE
+        self.save()
+
 
 class TipoPedido(models.TextChoices):
     MESA = 'MESA'
@@ -96,18 +140,70 @@ class Pedidos(models.Model):
     fecha_creacion = models.DateTimeField(auto_now_add=True, blank=True, null=True)
     fecha_cierre = models.DateTimeField(blank=True, null=True)
 
-    SIGUIENTE_ESTADO = {
-        EstadoPedido.PENDIENTE: EstadoPedido.PREPARANDO,
-        EstadoPedido.PREPARANDO: EstadoPedido.LISTO,
-    }
-
     def __str__(self):
         return f"Pedido #{self.id}"
 
     @property
+    def abierto(self):
+        return self.estado in ESTADOS_ABIERTOS
+
+    @property
     def siguiente_estado(self):
-        """Próximo estado de cocina (None si está LISTO o ya cerrado)."""
-        return self.SIGUIENTE_ESTADO.get(self.estado)
+        return SIGUIENTE_ESTADO.get(self.estado)
+
+    def verificar_abierto(self):
+        # Solo los pedidos abiertos se pueden modificar
+        if not self.abierto:
+            raise PedidoCerrado(self)
+
+    def recalcular_total(self):
+        # La suma la hace la base de datos, sin traer las líneas a Python
+        self.total = self.detallepedido_set.aggregate(suma=Sum('subtotal'))['suma'] or 0
+        self.save()
+
+    @transaction.atomic
+    def agregar_producto(self, producto, cantidad):
+        # @transaction.atomic: si algo falla a mitad de camino no se guarda nada,
+        # así el stock y el pedido nunca quedan descuadrados.
+        self.verificar_abierto()
+        producto.descontar_stock(cantidad)
+
+        # Si el producto ya está en el pedido se suma a esa línea; si no, se crea una nueva
+        detalle = self.detallepedido_set.filter(producto=producto).first() or DetallePedido(
+            pedido=self, producto=producto, cantidad=0, precio_unitario=producto.precio,
+        )
+        detalle.cantidad += cantidad
+        detalle.calcular_subtotal()
+        detalle.save()
+        self.recalcular_total()
+
+    def cambiar_estado(self, estado_nuevo):
+        # Solo para moverse entre Pendiente, Preparando y Listo
+        self.verificar_abierto()
+        if estado_nuevo not in ESTADOS_ABIERTOS:
+            raise EstadoInvalido(estado_nuevo)
+        self.estado = estado_nuevo
+        self.save()
+
+    def _finalizar(self, estado_final):
+        self.estado = estado_final
+        self.fecha_cierre = timezone.now()
+        self.save()
+        if self.mesa:
+            self.mesa.liberar()
+
+    def entregar(self):
+        self.verificar_abierto()
+        self._finalizar(EstadoPedido.ENTREGADO)
+
+    @transaction.atomic
+    def cancelar(self):
+        # Al cancelar se devuelve todo el stock. Como verificar_abierto() corta si ya
+        # estaba cancelado o entregado, el stock nunca se devuelve dos veces.
+        self.verificar_abierto()
+        for detalle in self.detallepedido_set.filter(producto__isnull=False).select_related('producto'):
+            detalle.producto.devolver_stock(detalle.cantidad)
+        self._finalizar(EstadoPedido.CANCELADO)
 
 
 class Productos(models.Model):
@@ -124,6 +220,23 @@ class Productos(models.Model):
     def __str__(self):
         return self.nombre
 
+    def descontar_stock(self, cantidad):
+        # Con cantidad negativa suma stock (sirve al bajar la cantidad de una línea)
+        disponible = self.stock or 0
+        if cantidad > disponible:
+            raise StockInsuficiente(self, disponible)
+        self.stock = disponible - cantidad
+        self.save()
+
+    def devolver_stock(self, cantidad):
+        self.stock = (self.stock or 0) + cantidad
+        self.save()
+
+    def alternar_activo(self):
+        # Los productos no se borran (están en pedidos viejos): se activan o desactivan
+        self.activo = not self.activo
+        self.save()
+
 
 class DetallePedido(models.Model):
     pedido = models.ForeignKey(Pedidos, models.CASCADE, blank=True, null=True)
@@ -132,6 +245,27 @@ class DetallePedido(models.Model):
     precio_unitario = models.DecimalField(max_digits=10, decimal_places=2)
     subtotal = models.DecimalField(max_digits=10, decimal_places=2, blank=True, null=True)
     estado = models.CharField(max_length=20, choices=EstadoPedido.choices, default=EstadoPedido.PENDIENTE)
+
+    def calcular_subtotal(self):
+        self.subtotal = self.precio_unitario * self.cantidad
+
+    @transaction.atomic
+    def cambiar_cantidad(self, cantidad_nueva):
+        self.pedido.verificar_abierto()
+        # Si la diferencia es positiva se descuenta stock; si es negativa, se devuelve
+        self.producto.descontar_stock(cantidad_nueva - self.cantidad)
+        self.cantidad = cantidad_nueva
+        self.calcular_subtotal()
+        self.save()
+        self.pedido.recalcular_total()
+
+    @transaction.atomic
+    def quitar(self):
+        self.pedido.verificar_abierto()
+        if self.producto:
+            self.producto.devolver_stock(self.cantidad)
+        self.delete()
+        self.pedido.recalcular_total()
 
 
 class MovimientosCaja(models.Model):

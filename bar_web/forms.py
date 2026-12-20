@@ -1,5 +1,5 @@
 from django import forms
-from .models import Clientes, DetallePedido, Pedidos, Mesas, Productos
+from .models import Categorias, Clientes, DetallePedido, IconosCategoria, Pedidos, Mesas, Productos
 
 
 class clienteForm(forms.ModelForm):
@@ -96,3 +96,107 @@ class reponerStockForm(forms.Form):
         if cantidad <= 0:
             raise forms.ValidationError('La cantidad debe ser mayor a 0.')
         return cantidad
+
+class productoForm(forms.ModelForm):
+    class Meta:
+        model = Productos
+        fields = ['nombre', 'categoria', 'precio', 'costo', 'stock', 'stock_minimo', 'descripcion', 'activo']
+        widgets = {
+            'nombre': forms.TextInput(attrs={'class': 'form-control', 'autofocus': True}),
+            'categoria': forms.Select(attrs={'class': 'form-select'}),
+            'precio': forms.NumberInput(attrs={'class': 'form-control', 'min': '0', 'step': '0.01'}),
+            'costo': forms.NumberInput(attrs={'class': 'form-control', 'min': '0', 'step': '0.01'}),
+            'stock': forms.NumberInput(attrs={'class': 'form-control', 'min': '0'}),
+            'stock_minimo': forms.NumberInput(attrs={'class': 'form-control', 'min': '0'}),
+            'descripcion': forms.Textarea(attrs={'class': 'form-control', 'rows': 2}),
+            'activo': forms.CheckboxInput(attrs={'class': 'form-check-input'}),
+        }
+        labels = {
+            'precio': 'Precio de venta ($)',
+            'costo': 'Costo ($)',
+            'stock': 'Stock inicial',
+            'stock_minimo': 'Stock mínimo',
+            'descripcion': 'Descripción',
+        }
+        help_texts = {
+            'stock_minimo': 'Por debajo de este número el producto aparece en las alertas.',
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['categoria'].queryset = Categorias.objects.order_by('nombre')
+        self.fields['categoria'].empty_label = 'Sin categoría'
+        self.fields['stock_minimo'].required = True
+
+        producto_ya_existe = self.instance.pk is not None
+        if producto_ya_existe:
+            # El stock de un producto existente se cambia desde "Reponer", no desde acá
+            del self.fields['stock']
+        else:
+            self.fields['stock'].required = True
+
+    def clean_nombre(self):
+        nombre = self.cleaned_data['nombre'].strip()
+        if not nombre:
+            raise forms.ValidationError('El nombre no puede estar vacío.')
+
+        # No puede haber dos productos con el mismo nombre (sin importar mayúsculas).
+        # El exclude es para que al editar no choque consigo mismo.
+        repetido = Productos.objects.filter(nombre__iexact=nombre).exclude(id=self.instance.id)
+        if repetido.exists():
+            raise forms.ValidationError('Ya existe un producto con ese nombre.')
+        return nombre
+
+    def clean_precio(self):
+        precio = self.cleaned_data['precio']
+        if precio < 0:
+            raise forms.ValidationError('No puede ser negativo.')
+        return precio
+
+    def clean_costo(self):
+        costo = self.cleaned_data['costo']
+        if costo < 0:
+            raise forms.ValidationError('No puede ser negativo.')
+        return costo
+
+    def clean_stock(self):
+        stock = self.cleaned_data['stock']
+        if stock < 0:
+            raise forms.ValidationError('No puede ser negativo.')
+        return stock
+
+    def clean_stock_minimo(self):
+        stock_minimo = self.cleaned_data['stock_minimo']
+        if stock_minimo < 0:
+            raise forms.ValidationError('No puede ser negativo.')
+        return stock_minimo
+
+
+class categoriaForm(forms.ModelForm):
+    class Meta:
+        model = Categorias
+        fields = ['nombre', 'icono', 'descripcion']
+        widgets = {
+            'nombre': forms.TextInput(attrs={'class': 'form-control', 'autofocus': True}),
+            'icono': forms.Select(attrs={'class': 'form-select'}),
+            'descripcion': forms.Textarea(attrs={'class': 'form-control', 'rows': 2}),
+        }
+        labels = {'descripcion': 'Descripción', 'icono': 'Ícono'}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Que en la lista se vea el emoji y el nombre: "🍺  Cerveza Artesanal"
+        opciones = []
+        for emoji, nombre in IconosCategoria.choices:
+            opciones.append((emoji, f'{emoji}  {nombre}'))
+        self.fields['icono'].choices = opciones
+
+    def clean_nombre(self):
+        nombre = self.cleaned_data['nombre'].strip()
+        if not nombre:
+            raise forms.ValidationError('El nombre no puede estar vacío.')
+
+        repetida = Categorias.objects.filter(nombre__iexact=nombre).exclude(id=self.instance.id)
+        if repetida.exists():
+            raise forms.ValidationError('Ya existe una categoría con ese nombre.')
+        return nombre

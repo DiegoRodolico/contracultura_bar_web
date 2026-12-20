@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+
+{% block header %}Categorías{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h4 class="mb-0">🗂️ Categorías</h4>
+    <div class="d-flex gap-2">
+        <a href="{% url 'producto' %}" class="btn btn-outline-secondary">Volver a productos</a>
+        <a href="{% url 'categoria_nueva' %}" class="btn btn-primary">+ Nueva categoría</a>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-body p-0">
+        <table class="table table-hover align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th style="width: 60px;"></th>
+                    <th>Nombre</th>
+                    <th>Descripción</th>
+                    <th class="text-end">Productos activos</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for categoria in categorias %}
+                <tr>
+                    <td class="fs-4 text-center">{{ categoria.icono }}</td>
+                    <td class="fw-semibold">{{ categoria.nombre }}</td>
+                    <td class="text-muted small">{{ categoria.descripcion|default:"—" }}</td>
+                    <td class="text-end">
+                        {{ categoria.activos }}
+                        {% if categoria.inactivos %}
+                            <span class="text-muted small">(+{{ categoria.inactivos }} inactivo{{ categoria.inactivos|pluralize }})</span>
+                        {% endif %}
+                    </td>
+                    <td class="text-end">
+                        <a href="{% url 'producto_nuevo' %}?categoria={{ categoria.id }}" class="btn btn-sm btn-outline-primary">+ Producto</a>
+                        <a href="{% url 'categoria_editar' categoria.id %}" class="btn btn-sm btn-outline-secondary">Editar</a>
+                        {% if categoria.activos == 0 and categoria.inactivos == 0 %}
+                        <form method="post" action="{% url 'categoria_eliminar' categoria.id %}" class="d-inline"
+                              onsubmit="return confirm('¿Eliminar la categoría {{ categoria.nombre|escapejs }}?');">
+                            {% csrf_token %}
+                            <button type="submit" class="btn btn-sm btn-outline-danger">Eliminar</button>
+                        </form>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="5" class="text-center text-muted py-4">Todavía no hay categorías.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

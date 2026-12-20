@@ -21,5 +21,12 @@ urlpatterns = [
     path('cancelar_pedido/<int:pedido_id>',views.cancelar_pedido, name = 'cancelar_pedido'),
     path('estado_pedido/<int:pedido_id>',views.cambiar_estado_pedido, name = 'cambiar_estado_pedido'),
     path('producto',views.producto, name = 'producto'),
+    path('producto/nuevo',views.producto_nuevo, name = 'producto_nuevo'),
+    path('producto/<int:producto_id>/editar',views.producto_editar, name = 'producto_editar'),
+    path('producto/<int:producto_id>/activar',views.producto_activar, name = 'producto_activar'),
+    path('categorias',views.categorias, name = 'categorias'),
+    path('categorias/nueva',views.categoria_nueva, name = 'categoria_nueva'),
+    path('categorias/<int:categoria_id>/editar',views.categoria_editar, name = 'categoria_editar'),
+    path('categorias/<int:categoria_id>/eliminar',views.categoria_eliminar, name = 'categoria_eliminar'),
     path('analytics', views.analytics_view, name='analytics'),
 ]

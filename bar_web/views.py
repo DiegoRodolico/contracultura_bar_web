@@ -2,15 +2,20 @@ from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
 from django.http import HttpResponse
 from django.utils import timezone
-from django.db.models import Sum, F, Q, Case, When, Value, IntegerField, Prefetch
-from django.db.models.functions import Coalesce
+from django.db.models import Count, Sum, F, Q, Case, When, Value, IntegerField, Prefetch
 from django.contrib import messages
 from django.db import transaction
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 from datetime import timedelta
-from .models import Clientes, Productos, Mesas, Pedidos, Categorias, DetallePedido, EstadoPedido
-from .forms import clienteForm, pedidoForm, iniciarPedidoForm, editarDetalleForm, reponerStockForm
+from .models import (
+    Clientes, Productos, Mesas, Pedidos, Categorias, DetallePedido,
+    ErrorDelBar, PedidoCerrado, ESTADOS_ABIERTOS, ESTADOS_CERRADOS,
+)
+from .forms import (
+    clienteForm, pedidoForm, iniciarPedidoForm, editarDetalleForm, reponerStockForm,
+    productoForm, categoriaForm,
+)
 import json
 from .analytics import (
     obtener_dataframe_ventas, ventas_por_dia, top_productos,
@@ -57,19 +62,16 @@ def productos_con_stock_bajo(solo_activos=True):
     return qs
 
 
-ESTADOS_ABIERTOS = ['PENDIENTE', 'PREPARANDO', 'LISTO']
+def volver_a_next(request, url_por_defecto):
+    # Vuelve a la página de donde vino el usuario (el campo "next" del formulario).
+    # Solo acepta direcciones de este mismo sitio, para que nadie pueda armar
+    # un link que redirija a una página externa.
+    next_url = request.POST.get('next') or request.GET.get('next') or ''
+    es_de_este_sitio = url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()})
+    if next_url and es_de_este_sitio:
+        return redirect(next_url)
+    return redirect(url_por_defecto)
 
-
-def pedido_abierto(pedido):
-    return pedido.estado in ESTADOS_ABIERTOS
-
-
-def recalcular_total(pedido):
-    total = sum(
-        (d.subtotal or 0) for d in pedido.detallepedido_set.all()
-    )
-    pedido.total = total
-    pedido.save()
 
 
 def dashboard(request):
@@ -186,11 +188,7 @@ def reponer_stock(request, producto_id):
                 request,
                 f'Stock de "{producto.nombre}" actualizado: {stock_anterior} → {producto.stock}.'
             )
-            if next_url and url_has_allowed_host_and_scheme(
-                next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()
-            ):
-                return redirect(next_url)
-            return redirect('stock_critico')
+            return volver_a_next(request, 'stock_critico')
     else:
         form = reponerStockForm(initial={'nuevo_stock_minimo': producto.stock_minimo})
 
@@ -236,13 +234,13 @@ def editar_cliente(request, cliente_id):
 def eliminar_cliente(request, cliente_id):
     cliente_actual = get_object_or_404(Clientes, id=cliente_id)
     nombre = cliente_actual.nombre
+
+    # Un cliente con pedidos no se puede borrar: los pedidos quedarían sin cliente
     cantidad_pedidos = Pedidos.objects.filter(cliente=cliente_actual).count()
-    if cantidad_pedidos:
-        messages.error(
-            request,
-            f'No se puede eliminar a "{nombre}": tiene {cantidad_pedidos} pedido(s) asociados.'
-        )
+    if cantidad_pedidos > 0:
+        messages.error(request, f'No se puede eliminar a "{nombre}": tiene {cantidad_pedidos} pedido(s).')
         return redirect('cliente')
+
     cliente_actual.delete()
     messages.success(request, f'Cliente "{nombre}" eliminado.')
     return redirect('cliente')
@@ -277,14 +275,14 @@ def pedido(request):
     estado = (request.GET.get('estado') or '').strip()
 
     activos_estados = ESTADOS_ABIERTOS
-    cerrados_estados = ['ENTREGADO', 'CANCELADO']
+    cerrados_estados = ESTADOS_CERRADOS
 
     if vista == 'activos':
         qs = Pedidos.objects.filter(estado__in=activos_estados)
     else:
         qs = Pedidos.objects.filter(estado__in=cerrados_estados)
 
-    if estado and estado in (activos_estados + cerrados_estados):
+    if estado in (activos_estados | cerrados_estados):
         qs = qs.filter(estado=estado)
 
     if q:
@@ -363,8 +361,7 @@ def iniciar_pedido(request):
         pedido_nuevo = formulario_inicial.save()
 
         if pedido_nuevo.mesa:
-            pedido_nuevo.mesa.estado = 'OCUPADA'
-            pedido_nuevo.mesa.save()
+            pedido_nuevo.mesa.ocupar()
 
         return redirect('ticket_pedido', pedido_id=pedido_nuevo.id)
 
@@ -381,86 +378,45 @@ def iniciar_pedido(request):
 
 def ticket_pedido(request, pedido_id):
     pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
-    abierto = pedido_abierto(pedido_actual)
     formulario_pedido = pedidoForm(request.POST or None)
-    error_stock = None
+    mensaje_error = None
 
-    if request.method == 'POST':
-        if not abierto:
-            messages.error(request, f'El pedido #{pedido_actual.id} está {pedido_actual.estado.lower()}: no se puede modificar.')
+    if request.method == 'POST' and formulario_pedido.is_valid():
+        try:
+            pedido_actual.agregar_producto(
+                formulario_pedido.cleaned_data['producto'],
+                formulario_pedido.cleaned_data['cantidad'],
+            )
             return redirect('ticket_pedido', pedido_id=pedido_actual.id)
+        except ErrorDelBar as error:
+            mensaje_error = str(error)
 
-        if formulario_pedido.is_valid():
-            with transaction.atomic():
-                detalle = formulario_pedido.save(commit=False)
-                producto = Productos.objects.select_for_update().get(id=detalle.producto_id)
-                disponible = producto.stock or 0
-                if disponible < detalle.cantidad:
-                    error_stock = f"Stock insuficiente de {producto.nombre} (disponible: {disponible})"
-                else:
-                    producto.stock = disponible - detalle.cantidad
-                    producto.save(update_fields=['stock'])
-
-                    # Si el producto ya está en el pedido, se suma a esa línea en vez de abrir otra
-                    existente = (
-                        pedido_actual.detallepedido_set.select_for_update()
-                        .filter(producto_id=producto.id)
-                        .order_by('id')
-                        .first()
-                    )
-                    if existente:
-                        existente.cantidad += detalle.cantidad
-                        existente.subtotal = existente.precio_unitario * existente.cantidad
-                        existente.save(update_fields=['cantidad', 'subtotal'])
-                    else:
-                        detalle.pedido = pedido_actual
-                        detalle.precio_unitario = producto.precio
-                        detalle.subtotal = detalle.precio_unitario * detalle.cantidad
-                        detalle.save()
-
-                    recalcular_total(pedido_actual)
-                    return redirect('ticket_pedido', pedido_id=pedido_actual.id)
-
-    detalles = pedido_actual.detallepedido_set.select_related('producto')
     return render(request, 'ticket_pedido.html', {
         'pedido': pedido_actual,
-        'detalles': detalles,
+        'detalles': pedido_actual.detallepedido_set.select_related('producto'),
         'formulario_pedido': formulario_pedido,
-        'error_stock': error_stock,
-        'abierto': abierto,
-        'estados_cocina': [(e, EstadoPedido(e).label) for e in ESTADOS_ABIERTOS],
+        'mensaje_error': mensaje_error,
     })
 
 
 def editar_detalle(request, detalle_id):
     detalle = get_object_or_404(DetallePedido, id=detalle_id)
-    if not pedido_abierto(detalle.pedido):
-        messages.error(request, f'El pedido #{detalle.pedido.id} ya está cerrado: no se puede modificar.')
-        return redirect('ticket_pedido', pedido_id=detalle.pedido.id)
+    url_ticket = reverse('ticket_pedido', args=[detalle.pedido.id])
 
-    cantidad_anterior = detalle.cantidad
-    formulario_editar = editarDetalleForm(request.POST or None, instance=detalle)
+    # El formulario se arma con "initial" y no con "instance", así el detalle
+    # conserva su cantidad anterior hasta que cambiar_cantidad() lo actualice
+    formulario_editar = editarDetalleForm(request.POST or None, initial={'cantidad': detalle.cantidad})
+
+    if not detalle.pedido.abierto:
+        messages.error(request, str(PedidoCerrado(detalle.pedido)))
+        return redirect(url_ticket)
 
     if formulario_editar.is_valid():
-        with transaction.atomic():
-            detalle_editado = formulario_editar.save(commit=False)
-            diferencia = detalle_editado.cantidad - cantidad_anterior
-            producto = Productos.objects.select_for_update().get(id=detalle_editado.producto_id)
-            disponible = producto.stock or 0
-            if diferencia > disponible:
-                formulario_editar.add_error(
-                    'cantidad',
-                    f'Stock insuficiente de {producto.nombre}: podés sumar hasta {disponible} más '
-                    f'(máximo {cantidad_anterior + disponible}).'
-                )
-            else:
-                producto.stock = disponible - diferencia
-                producto.save(update_fields=['stock'])
-                detalle_editado.subtotal = detalle_editado.precio_unitario * detalle_editado.cantidad
-                detalle_editado.save()
-
-                recalcular_total(detalle.pedido)
-                return redirect('ticket_pedido', pedido_id=detalle.pedido.id)
+        try:
+            detalle.cambiar_cantidad(formulario_editar.cleaned_data['cantidad'])
+            return redirect(url_ticket)
+        except ErrorDelBar as error:
+            formulario_editar.add_error('cantidad', str(error))
 
     return render(request, 'editar_detalle.html', {
         'formulario_editar': formulario_editar,
@@ -471,119 +427,185 @@ def editar_detalle(request, detalle_id):
 @require_POST
 def eliminar_detalle(request, detalle_id):
     detalle = get_object_or_404(DetallePedido, id=detalle_id)
-    pedido_actual = detalle.pedido
-    if not pedido_abierto(pedido_actual):
-        messages.error(request, f'El pedido #{pedido_actual.id} ya está cerrado: no se puede modificar.')
-        return redirect('ticket_pedido', pedido_id=pedido_actual.id)
-
-    with transaction.atomic():
-        if detalle.producto_id:
-            Productos.objects.filter(id=detalle.producto_id).update(
-                stock=Coalesce(F('stock'), 0) + detalle.cantidad
-            )
-        detalle.delete()
-        recalcular_total(pedido_actual)
-    return redirect('ticket_pedido', pedido_id=pedido_actual.id)
-
-
-def _redirect_seguro(request, por_defecto):
-    next_url = request.POST.get('next') or request.GET.get('next') or ''
-    if next_url and url_has_allowed_host_and_scheme(
-        next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()
-    ):
-        return redirect(next_url)
-    return redirect(por_defecto)
+    pedido_id = detalle.pedido.id
+    try:
+        detalle.quitar()
+    except ErrorDelBar as error:
+        messages.error(request, str(error))
+    return redirect('ticket_pedido', pedido_id=pedido_id)
 
 
 @require_POST
 def cambiar_estado_pedido(request, pedido_id):
     pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
-    por_defecto = reverse('ticket_pedido', args=[pedido_actual.id])
-
-    if not pedido_abierto(pedido_actual):
-        messages.warning(request, f'El pedido #{pedido_actual.id} ya está {pedido_actual.estado.lower()}.')
-        return _redirect_seguro(request, por_defecto)
-
-    nuevo = request.POST.get('estado')
-    if nuevo not in ESTADOS_ABIERTOS:
-        messages.error(request, 'Estado inválido. Para entregar o cancelar usá los botones correspondientes.')
-        return _redirect_seguro(request, por_defecto)
-
-    if nuevo != pedido_actual.estado:
-        pedido_actual.estado = nuevo
-        pedido_actual.save(update_fields=['estado'])
+    try:
+        pedido_actual.cambiar_estado(request.POST.get('estado'))
         messages.success(request, f'Pedido #{pedido_actual.id}: {pedido_actual.get_estado_display()}.')
-    return _redirect_seguro(request, por_defecto)
+    except ErrorDelBar as error:
+        messages.error(request, str(error))
+    return volver_a_next(request, reverse('ticket_pedido', args=[pedido_actual.id]))
 
 
 @require_POST
 def cerrar_pedido(request, pedido_id):
     pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
-    if not pedido_abierto(pedido_actual):
-        messages.warning(request, f'El pedido #{pedido_actual.id} ya estaba {pedido_actual.estado.lower()}.')
-        return redirect('pedido')
-    pedido_actual.fecha_cierre = timezone.now()
-    pedido_actual.estado = 'ENTREGADO'
-    pedido_actual.save()
-
-    if pedido_actual.mesa:
-        pedido_actual.mesa.estado = 'LIBRE'
-        pedido_actual.mesa.save()
-
+    try:
+        pedido_actual.entregar()
+        messages.success(request, f'Pedido #{pedido_actual.id} entregado.')
+    except ErrorDelBar as error:
+        messages.warning(request, str(error))
     return redirect('pedido')
+
 
 @require_POST
 def cancelar_pedido(request, pedido_id):
-    with transaction.atomic():
-        pedido_actual = get_object_or_404(Pedidos.objects.select_for_update(), id=pedido_id)
-        if not pedido_abierto(pedido_actual):
-            messages.warning(
-                request,
-                f'El pedido #{pedido_actual.id} ya estaba {pedido_actual.estado.lower()}: no se repuso stock.'
-            )
-            return redirect('pedido')
-
-        for detalle in pedido_actual.detallepedido_set.all():
-            if detalle.producto_id:
-                Productos.objects.filter(id=detalle.producto_id).update(
-                    stock=Coalesce(F('stock'), 0) + detalle.cantidad
-                )
-
-        pedido_actual.fecha_cierre = timezone.now()
-        pedido_actual.estado = 'CANCELADO'
-        pedido_actual.save()
-
-        if pedido_actual.mesa:
-            pedido_actual.mesa.estado = 'LIBRE'
-            pedido_actual.mesa.save()
-
-    messages.info(request, f'Pedido #{pedido_actual.id} cancelado y stock repuesto.')
+    pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
+    try:
+        pedido_actual.cancelar()
+        messages.info(request, f'Pedido #{pedido_actual.id} cancelado y stock repuesto.')
+    except ErrorDelBar as error:
+        messages.warning(request, str(error))
     return redirect('pedido')
 
+
 def producto(request):
+    # Con ?inactivos=1 se muestran los productos desactivados, para poder reactivarlos
+    ver_inactivos = request.GET.get('inactivos') == '1'
+    productos = Productos.objects.filter(activo=not ver_inactivos).order_by('nombre')
+
     categorias = Categorias.objects.prefetch_related(
-        Prefetch(
-            'productos_set',
-            queryset=Productos.objects.filter(activo=True).order_by('nombre')
-        )
+        Prefetch('productos_set', queryset=productos)
     ).order_by('nombre')
 
     # Productos sin categoría asignada (categoria puede ser null)
-    productos_sin_categoria = Productos.objects.filter(
-        categoria__isnull=True, activo=True
-    ).order_by('nombre')
+    productos_sin_categoria = productos.filter(categoria__isnull=True)
 
     return render(request, 'producto.html', {
         'categorias': categorias,
         'productos_sin_categoria': productos_sin_categoria,
+        'ver_inactivos': ver_inactivos,
+        'hay_productos': productos.exists(),
+        'inactivos_count': Productos.objects.filter(activo=False).count(),
     })
 
+
+def producto_nuevo(request):
+    # Si viene desde la página de categorías, la categoría ya aparece elegida
+    categoria_elegida = request.GET.get('categoria')
+    formulario_producto = productoForm(request.POST or None, initial={'categoria': categoria_elegida})
+
+    if request.method == 'POST' and formulario_producto.is_valid():
+        producto_nuevo = formulario_producto.save()
+        messages.success(request, f'Producto "{producto_nuevo.nombre}" creado.')
+        return redirect('producto')
+
+    return render(request, 'formulario.html', {
+        'formulario': formulario_producto,
+        'titulo': 'Nuevo producto',
+        'texto_boton': 'Crear producto',
+        'url_cancelar': reverse('producto'),
+    })
+
+
+def producto_editar(request, producto_id):
+    producto_actual = get_object_or_404(Productos, id=producto_id)
+    formulario_producto = productoForm(request.POST or None, instance=producto_actual)
+
+    if request.method == 'POST' and formulario_producto.is_valid():
+        formulario_producto.save()
+        messages.success(request, f'Producto "{producto_actual.nombre}" actualizado.')
+        return redirect('producto')
+
+    return render(request, 'formulario.html', {
+        'formulario': formulario_producto,
+        'titulo': f'Editar producto: {producto_actual.nombre}',
+        'texto_boton': 'Guardar cambios',
+        'url_cancelar': reverse('producto'),
+    })
+
+
+MENSAJE_SEGUN_ACTIVO = {
+    True: '"{}" volvió a la carta.',
+    False: '"{}" se desactivó: ya no aparece en la carta ni en los pedidos.',
+}
+
+
+@require_POST
+def producto_activar(request, producto_id):
+    producto_actual = get_object_or_404(Productos, id=producto_id)
+    producto_actual.alternar_activo()
+    messages.info(request, MENSAJE_SEGUN_ACTIVO[producto_actual.activo].format(producto_actual.nombre))
+    return volver_a_next(request, 'producto')
+
+
+def categorias(request):
+    lista_categorias = Categorias.objects.all().order_by('nombre')
+
+    # Cuenta productos activos e inactivos de cada categoría en una sola consulta
+    lista_categorias = lista_categorias.annotate(
+        activos=Count('productos', filter=Q(productos__activo=True)),
+        inactivos=Count('productos', filter=Q(productos__activo=False)),
+    )
+
+    return render(request, 'categorias.html', {'categorias': lista_categorias})
+
+
+def categoria_nueva(request):
+    formulario_categoria = categoriaForm(request.POST or None)
+
+    if request.method == 'POST' and formulario_categoria.is_valid():
+        categoria_nueva = formulario_categoria.save()
+        messages.success(request, f'Categoría "{categoria_nueva.nombre}" creada.')
+        return redirect('categorias')
+
+    return render(request, 'formulario.html', {
+        'formulario': formulario_categoria,
+        'titulo': 'Nueva categoría',
+        'texto_boton': 'Crear categoría',
+        'url_cancelar': reverse('categorias'),
+    })
+
+
+def categoria_editar(request, categoria_id):
+    categoria_actual = get_object_or_404(Categorias, id=categoria_id)
+    formulario_categoria = categoriaForm(request.POST or None, instance=categoria_actual)
+
+    if request.method == 'POST' and formulario_categoria.is_valid():
+        formulario_categoria.save()
+        messages.success(request, f'Categoría "{categoria_actual.nombre}" actualizada.')
+        return redirect('categorias')
+
+    return render(request, 'formulario.html', {
+        'formulario': formulario_categoria,
+        'titulo': f'Editar categoría: {categoria_actual.nombre}',
+        'texto_boton': 'Guardar cambios',
+        'url_cancelar': reverse('categorias'),
+    })
+
+
+@require_POST
+def categoria_eliminar(request, categoria_id):
+    categoria_actual = get_object_or_404(Categorias, id=categoria_id)
+    cantidad_productos = categoria_actual.productos_set.count()
+
+    # Solo se borran categorías vacías, para no dejar productos colgados
+    if cantidad_productos > 0:
+        messages.error(request, f'No se puede eliminar "{categoria_actual.nombre}": tiene {cantidad_productos} '
+                                f'producto(s). Pasalos a otra categoría primero.')
+    else:
+        categoria_actual.delete()
+        messages.success(request, f'Categoría "{categoria_actual.nombre}" eliminada.')
+
+    return redirect('categorias')
+
+
 def analytics_view(request):
+    # Si ponen algo que no es un número (?dias=abc) se usan 30 días
     try:
         dias = int(request.GET.get('dias', 30))
-    except (TypeError, ValueError):
+    except ValueError:
         dias = 30
-    dias = max(1, min(dias, 365))
+    dias = min(max(dias, 1), 365)  # entre 1 y 365 días
     df = obtener_dataframe_ventas(dias=dias)
 
     if df.empty:

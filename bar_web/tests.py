@@ -6,7 +6,10 @@ from django.test import TestCase
 from django.urls import reverse
 
 from .analytics import obtener_dataframe_ventas
-from .models import Categorias, Clientes, DetallePedido, Mesas, Pedidos, Productos
+from .models import (
+    Categorias, Clientes, DetallePedido, Mesas, Pedidos, Productos,
+    EstadoInvalido, PedidoCerrado, StockInsuficiente,
+)
 from .views import productos_con_stock_bajo
 
 
@@ -291,3 +294,128 @@ class EstadoPedidoTests(BaseBarTest):
         self.cambiar('LISTO')
         lista = self.client.get(reverse('pedido'))
         self.assertContains(lista, 'Entregar')
+
+
+class ProductoABMTests(TestCase):
+    def setUp(self):
+        self.cat = Categorias.objects.create(nombre='Tragos', icono='🍸')
+
+    def datos(self, **extra):
+        base = {'nombre': 'Negroni', 'categoria': self.cat.id, 'precio': '3000', 'costo': '1200',
+                'stock': '20', 'stock_minimo': '5', 'descripcion': '', 'activo': 'on'}
+        base.update(extra)
+        return base
+
+    def test_crear_producto(self):
+        resp = self.client.post(reverse('producto_nuevo'), self.datos())
+        self.assertRedirects(resp, reverse('producto'))
+        p = Productos.objects.get(nombre='Negroni')
+        self.assertEqual((p.stock, p.stock_minimo, p.categoria), (20, 5, self.cat))
+
+    def test_nombre_repetido_sin_importar_mayusculas(self):
+        Productos.objects.create(nombre='Negroni', precio=1, costo=1)
+        resp = self.client.post(reverse('producto_nuevo'), self.datos(nombre='  negroni '))
+        self.assertContains(resp, 'Ya existe un producto')
+        self.assertEqual(Productos.objects.count(), 1)
+
+    def test_valores_negativos(self):
+        resp = self.client.post(reverse('producto_nuevo'), self.datos(precio='-1', stock='-3'))
+        self.assertContains(resp, 'No puede ser negativo', count=2)
+        self.assertFalse(Productos.objects.exists())
+
+    def test_editar_no_toca_el_stock(self):
+        p = Productos.objects.create(nombre='Negroni', precio=1, costo=1, stock=7, stock_minimo=2)
+        form = self.client.get(reverse('producto_editar', args=[p.id]))
+        self.assertNotContains(form, 'name="stock"')
+
+        self.client.post(reverse('producto_editar', args=[p.id]),
+                         self.datos(precio='3500', stock='999'))
+        p.refresh_from_db()
+        self.assertEqual(p.precio, 3500)
+        self.assertEqual(p.stock, 7)
+
+    def test_editar_conserva_su_propio_nombre(self):
+        p = Productos.objects.create(nombre='Negroni', precio=1, costo=1, stock=7)
+        resp = self.client.post(reverse('producto_editar', args=[p.id]), self.datos(precio='10'))
+        self.assertRedirects(resp, reverse('producto'))
+
+    def test_desactivar_y_reactivar(self):
+        p = Productos.objects.create(nombre='Negroni', categoria=self.cat, precio=1, costo=1, stock=3)
+        url = reverse('producto_activar', args=[p.id])
+        self.assertEqual(self.client.get(url).status_code, 405)
+
+        self.client.post(url)
+        p.refresh_from_db()
+        self.assertFalse(p.activo)
+        tarjeta = reverse('producto_editar', args=[p.id])  # cada tarjeta tiene su link de edición
+        self.assertNotContains(self.client.get(reverse('producto')), tarjeta)
+        self.assertContains(self.client.get(reverse('producto') + '?inactivos=1'), tarjeta)
+
+        self.client.post(url)
+        p.refresh_from_db()
+        self.assertTrue(p.activo)
+
+    def test_categoria_precargada_desde_link(self):
+        resp = self.client.get(reverse('producto_nuevo') + f'?categoria={self.cat.id}')
+        self.assertContains(resp, f'<option value="{self.cat.id}" selected>')
+
+
+class CategoriaABMTests(TestCase):
+    def test_crear_editar_y_listar(self):
+        self.client.post(reverse('categoria_nueva'), {'nombre': 'Vinos', 'icono': '🍷', 'descripcion': ''})
+        cat = Categorias.objects.get(nombre='Vinos')
+        self.client.post(reverse('categoria_editar', args=[cat.id]),
+                         {'nombre': 'Vinos y espumantes', 'icono': '🍷', 'descripcion': 'x'})
+        cat.refresh_from_db()
+        self.assertEqual(cat.nombre, 'Vinos y espumantes')
+        self.assertContains(self.client.get(reverse('categorias')), 'Vinos y espumantes')
+
+    def test_nombre_repetido(self):
+        Categorias.objects.create(nombre='Vinos')
+        resp = self.client.post(reverse('categoria_nueva'), {'nombre': 'VINOS', 'icono': '🍷'})
+        self.assertContains(resp, 'Ya existe una categoría')
+
+    def test_no_borra_categoria_con_productos(self):
+        cat = Categorias.objects.create(nombre='Vinos')
+        Productos.objects.create(nombre='Malbec', categoria=cat, precio=1, costo=1, activo=False)
+        self.client.post(reverse('categoria_eliminar', args=[cat.id]))
+        self.assertTrue(Categorias.objects.filter(id=cat.id).exists())
+        self.assertTrue(Productos.objects.filter(nombre='Malbec').exists())
+
+    def test_borra_categoria_vacia(self):
+        cat = Categorias.objects.create(nombre='Promos')
+        self.client.post(reverse('categoria_eliminar', args=[cat.id]))
+        self.assertFalse(Categorias.objects.filter(id=cat.id).exists())
+
+
+class MetodosDelModeloTests(TestCase):
+    """Prueban la lógica del bar directamente sobre los modelos, sin pasar por las páginas."""
+
+    def setUp(self):
+        self.producto = Productos.objects.create(nombre='IPA', precio=1000, costo=400, stock=5)
+        self.mesa = Mesas.objects.create(numero=7, estado='OCUPADA')
+        self.pedido = Pedidos.objects.create(mesa=self.mesa)
+
+    def test_descontar_mas_de_lo_que_hay_lanza_error(self):
+        with self.assertRaises(StockInsuficiente):
+            self.producto.descontar_stock(6)
+        self.assertEqual(self.producto.stock, 5)
+
+    def test_agregar_producto_calcula_subtotal_y_total(self):
+        self.pedido.agregar_producto(self.producto, 2)
+        self.pedido.agregar_producto(self.producto, 1)
+        detalle = self.pedido.detallepedido_set.get()
+        self.assertEqual((detalle.cantidad, detalle.subtotal, self.pedido.total), (3, 3000, 3000))
+
+    def test_cancelar_devuelve_stock_y_libera_mesa(self):
+        self.pedido.agregar_producto(self.producto, 4)
+        self.pedido.cancelar()
+        self.producto.refresh_from_db()
+        self.mesa.refresh_from_db()
+        self.assertEqual((self.producto.stock, self.mesa.estado), (5, 'LIBRE'))
+        with self.assertRaises(PedidoCerrado):
+            self.pedido.cancelar()
+
+    def test_cambiar_estado_invalido(self):
+        with self.assertRaises(EstadoInvalido):
+            self.pedido.cambiar_estado('ENTREGADO')

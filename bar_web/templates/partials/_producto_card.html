@@ -1,0 +1,34 @@
+<div class="col-12 col-sm-6 col-lg-4">
+    <div class="card producto-card p-3 {% if not p.activo %}opacity-75{% endif %}">
+        <div class="d-flex justify-content-between align-items-start">
+            <h6 class="mb-1">{{ p.nombre }}</h6>
+            <span class="precio-tag">${{ p.precio }}</span>
+        </div>
+        {% if p.descripcion %}
+            <p class="text-muted small mb-2">{{ p.descripcion }}</p>
+        {% endif %}
+        <div class="d-flex justify-content-between align-items-center mt-auto">
+            <span class="{% if p.stock <= p.stock_minimo %}stock-bajo{% else %}stock-ok{% endif %} small">
+                Stock: {{ p.stock|default_if_none:0 }}
+                {% if p.stock <= p.stock_minimo %}⚠️{% endif %}
+            </span>
+            <span class="text-muted small">Costo: ${{ p.costo }}</span>
+        </div>
+        <div class="d-flex gap-2 mt-2 pt-2 border-top">
+            <a href="{% url 'producto_editar' p.id %}" class="btn btn-sm btn-outline-secondary">Editar</a>
+            {% if p.activo %}
+            <a href="{% url 'reponer_stock' p.id %}?next={{ request.get_full_path|urlencode }}" class="btn btn-sm btn-outline-primary">Reponer</a>
+            {% endif %}
+            <form method="post" action="{% url 'producto_activar' p.id %}" class="ms-auto"
+                  {% if p.activo %}onsubmit="return confirm('¿Sacar {{ p.nombre|escapejs }} de la carta?');"{% endif %}>
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                {% if p.activo %}
+                <button type="submit" class="btn btn-sm btn-outline-danger">Desactivar</button>
+                {% else %}
+                <button type="submit" class="btn btn-sm btn-success">Reactivar</button>
+                {% endif %}
+            </form>
+        </div>
+    </div>
+</div>
