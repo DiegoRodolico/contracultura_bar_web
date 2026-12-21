@@ -1,0 +1,16 @@
+<div class="row g-3 mb-3">
+    <div class="col-md">
+        <div class="card card-body text-center border-success">
+            <div class="small text-muted">Ventas</div>
+            <div class="fs-4 fw-bold text-success">${{ total_ventas|floatformat:"2g" }}</div>
+        </div>
+    </div>
+    {% for etiqueta, total in resumen_por_medio_de_pago %}
+    <div class="col-md">
+        <div class="card card-body text-center">
+            <div class="small text-muted">{{ etiqueta }}</div>
+            <div class="fs-5 fw-bold {% if total < 0 %}text-danger{% endif %}">${{ total|floatformat:"2g" }}</div>
+        </div>
+    </div>
+    {% endfor %}
+</div>

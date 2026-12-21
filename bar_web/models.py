@@ -1,5 +1,7 @@
 from datetime import timedelta
+from decimal import Decimal
 
+from django.conf import settings
 from django.db import models, transaction
 from django.db.models import Sum
 from django.utils import timezone
@@ -29,17 +31,122 @@ class EstadoInvalido(ErrorDelBar):
         super().__init__(f'"{estado}" no es un estado válido. Para entregar o cancelar usá sus botones.')
 
 
+class CajaCerrada(ErrorDelBar):
+    def __init__(self):
+        super().__init__('No hay una caja abierta: abrila desde Caja para poder cobrar.')
+
+
+class CajaYaAbierta(ErrorDelBar):
+    def __init__(self, caja):
+        super().__init__(f'Ya hay una caja abierta (#{caja.id}): cerrala antes de abrir otra.')
+
+
+class EstadoCaja(models.TextChoices):
+    ABIERTA = 'ABIERTA', 'Abierta'
+    CERRADA = 'CERRADA', 'Cerrada'
+
+
+class MedioDePago(models.TextChoices):
+    EFECTIVO = 'EFECTIVO', 'Efectivo'
+    DEBITO = 'DEBITO', 'Débito'
+    CREDITO = 'CREDITO', 'Crédito'
+    TRANSFERENCIA = 'TRANSFERENCIA', 'Transferencia'
+    QR = 'QR', 'QR / Mercado Pago'
+
+
+class TipoMovimientoCaja(models.TextChoices):
+    VENTA = 'VENTA', 'Venta'
+    INGRESO = 'INGRESO', 'Ingreso'
+    EGRESO = 'EGRESO', 'Egreso'
+
+
 class Cajas(models.Model):
-    fecha_apertura = models.DateTimeField(blank=True, null=True)
+    fecha_apertura = models.DateTimeField(default=timezone.now)
     fecha_cierre = models.DateTimeField(blank=True, null=True)
     monto_inicial = models.DecimalField(max_digits=10, decimal_places=2)
+    efectivo_esperado = models.DecimalField(max_digits=10, decimal_places=2, blank=True, null=True)
     monto_final = models.DecimalField(max_digits=10, decimal_places=2, blank=True, null=True)
-    estado = models.CharField(max_length=7, blank=True, null=True)
+    estado = models.CharField(max_length=7, choices=EstadoCaja.choices, default=EstadoCaja.ABIERTA)
     observaciones = models.TextField(blank=True, null=True)
-    usuario = models.ForeignKey('Clientes', models.DO_NOTHING, blank=True, null=True)
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, models.SET_NULL, blank=True, null=True)
+
+    class Meta:
+        ordering = ['-fecha_apertura']
 
     def __str__(self):
         return f"Caja #{self.id}"
+
+    @classmethod
+    def caja_abierta(cls):
+        caja = cls.objects.filter(estado=EstadoCaja.ABIERTA).first()
+        if caja is None:
+            raise CajaCerrada()
+        return caja
+
+    @classmethod
+    def hay_una_abierta(cls):
+        return cls.objects.filter(estado=EstadoCaja.ABIERTA).exists()
+
+    @classmethod
+    def abrir(cls, monto_inicial, usuario):
+        caja_existente = cls.objects.filter(estado=EstadoCaja.ABIERTA).first()
+        if caja_existente:
+            raise CajaYaAbierta(caja_existente)
+        return cls.objects.create(monto_inicial=monto_inicial, usuario=usuario)
+
+    @property
+    def abierta(self):
+        return self.estado == EstadoCaja.ABIERTA
+
+    def verificar_abierta(self):
+        if not self.abierta:
+            raise CajaCerrada()
+
+    def _registrar(self, tipo, monto, medio_de_pago, descripcion, usuario=None, pedido=None):
+        self.verificar_abierta()
+        return self.movimientoscaja_set.create(
+            tipo=tipo, monto=monto, medio_de_pago=medio_de_pago,
+            descripcion=descripcion, usuario=usuario, pedido=pedido,
+        )
+
+    def cobrar_pedido(self, pedido, medio_de_pago, usuario=None):
+        return self._registrar(TipoMovimientoCaja.VENTA, pedido.total, medio_de_pago, f'Pedido #{pedido.id}', usuario, pedido)
+
+    def registrar_ingreso(self, monto, medio_de_pago, descripcion, usuario=None):
+        return self._registrar(TipoMovimientoCaja.INGRESO, monto, medio_de_pago, descripcion, usuario)
+
+    def registrar_egreso(self, monto, medio_de_pago, descripcion, usuario=None):
+        return self._registrar(TipoMovimientoCaja.EGRESO, -monto, medio_de_pago, descripcion, usuario)
+
+    def total_por_medio_de_pago(self):
+        totales = dict.fromkeys(MedioDePago.values, Decimal(0))
+        totales.update(
+            self.movimientoscaja_set.order_by().values_list('medio_de_pago').annotate(total=Sum('monto'))
+        )
+        return totales
+
+    def resumen_por_medio_de_pago(self):
+        totales = self.total_por_medio_de_pago()
+        return [(etiqueta, totales[medio]) for medio, etiqueta in MedioDePago.choices]
+
+    def total_ventas(self):
+        return self.movimientoscaja_set.filter(tipo=TipoMovimientoCaja.VENTA).aggregate(suma=Sum('monto'))['suma'] or 0
+
+    def calcular_efectivo_esperado(self):
+        return self.monto_inicial + self.total_por_medio_de_pago()[MedioDePago.EFECTIVO]
+
+    @property
+    def diferencia(self):
+        return self.monto_final - self.efectivo_esperado
+
+    def cerrar(self, efectivo_contado, observaciones=''):
+        self.verificar_abierta()
+        self.efectivo_esperado = self.calcular_efectivo_esperado()
+        self.monto_final = efectivo_contado
+        self.observaciones = observaciones.strip()
+        self.fecha_cierre = timezone.now()
+        self.estado = EstadoCaja.CERRADA
+        self.save()
 
 
 class IconosCategoria(models.TextChoices):
@@ -284,6 +391,12 @@ class Pedidos(models.Model):
             self.cliente.sumar_puntos_por_pedido()
 
     @transaction.atomic
+    def cobrar(self, medio_de_pago, usuario=None):
+        caja = Cajas.caja_abierta()
+        self.entregar()
+        caja.cobrar_pedido(self, medio_de_pago, usuario)
+
+    @transaction.atomic
     def cancelar(self):
         self.verificar_abierto()
         for detalle in self.detallepedido_set.filter(producto__isnull=False).select_related('producto'):
@@ -382,13 +495,21 @@ class DetallePedido(models.Model):
 
 
 class MovimientosCaja(models.Model):
-    caja = models.ForeignKey(Cajas, models.DO_NOTHING)
-    tipo = models.CharField(max_length=8)
+    caja = models.ForeignKey(Cajas, models.CASCADE)
+    tipo = models.CharField(max_length=8, choices=TipoMovimientoCaja.choices)
     monto = models.DecimalField(max_digits=10, decimal_places=2)
+    medio_de_pago = models.CharField(max_length=13, choices=MedioDePago.choices, default=MedioDePago.EFECTIVO)
     descripcion = models.CharField(max_length=200)
-    pedido = models.ForeignKey(Pedidos, models.DO_NOTHING, blank=True, null=True)
+    pedido = models.ForeignKey(Pedidos, models.SET_NULL, blank=True, null=True)
     referencia = models.CharField(max_length=50, blank=True, null=True)
     fecha_movimiento = models.DateTimeField(auto_now_add=True, blank=True, null=True)
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, models.SET_NULL, blank=True, null=True)
+
+    class Meta:
+        ordering = ['-fecha_movimiento', '-id']
+
+    def __str__(self):
+        return f'{self.get_tipo_display()} ${self.monto} ({self.get_medio_de_pago_display()})'
 
 
 class MovimientosInventario(models.Model):

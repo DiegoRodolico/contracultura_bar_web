@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+
+{% block header %}Caja{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h4 class="mb-0">💰 Caja</h4>
+    <a href="{% url 'cajas_historial' %}" class="btn btn-outline-secondary">📜 Cajas anteriores</a>
+</div>
+
+{% if caja %}
+
+<div class="alert alert-success d-flex justify-content-between align-items-center">
+    <div>
+        <strong>{{ caja }} abierta</strong> desde el {{ caja.fecha_apertura|date:"d/m H:i" }}
+        {% if caja.usuario %}por {{ caja.usuario.username }}{% endif %},
+        con ${{ caja.monto_inicial|floatformat:"2g" }} de efectivo inicial.
+    </div>
+    <div class="fs-5">Efectivo esperado: <strong>${{ efectivo_esperado|floatformat:"2g" }}</strong></div>
+</div>
+
+{% include "partials/_caja_resumen.html" %}
+
+<div class="row g-3 mb-3">
+    <div class="col-lg-6">
+        <div class="card h-100">
+            <div class="card-header">Ingreso o egreso de plata</div>
+            <div class="card-body">
+                <form method="post" action="{% url 'caja_movimiento' %}">
+                    {% csrf_token %}
+                    <div class="mb-3">
+                        {% for opcion in formulario_movimiento.tipo %}
+                        <div class="form-check form-check-inline">
+                            {{ opcion.tag }}
+                            <label class="form-check-label" for="{{ opcion.id_for_label }}">{{ opcion.choice_label }}</label>
+                        </div>
+                        {% endfor %}
+                    </div>
+                    <div class="row g-2 mb-3">
+                        <div class="col-md-6">
+                            <label class="form-label">{{ formulario_movimiento.monto.label }}</label>
+                            {{ formulario_movimiento.monto }}
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label">{{ formulario_movimiento.medio_de_pago.label }}</label>
+                            {{ formulario_movimiento.medio_de_pago }}
+                        </div>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">{{ formulario_movimiento.descripcion.label }}</label>
+                        {{ formulario_movimiento.descripcion }}
+                    </div>
+                    <button type="submit" class="btn btn-primary">Registrar</button>
+                </form>
+            </div>
+        </div>
+    </div>
+    <div class="col-lg-6">
+        <div class="card h-100 border-danger">
+            <div class="card-header">Cerrar la caja</div>
+            <div class="card-body">
+                {% if pedidos_abiertos %}
+                <div class="alert alert-warning py-2">
+                    Hay {{ pedidos_abiertos }} pedido{{ pedidos_abiertos|pluralize }} sin cobrar.
+                    <a href="{% url 'pedido' %}">Ver pedidos</a>
+                </div>
+                {% endif %}
+                <form method="post" action="{% url 'caja_cerrar' %}"
+                      onsubmit="return confirm('¿Cerrar la caja? Después no se puede cobrar hasta abrir otra.');">
+                    {% csrf_token %}
+                    <div class="mb-3">
+                        <label class="form-label">{{ formulario_cierre.efectivo_contado.label }}</label>
+                        {{ formulario_cierre.efectivo_contado }}
+                        <div class="form-text">{{ formulario_cierre.efectivo_contado.help_text }} Debería haber ${{ efectivo_esperado|floatformat:"2g" }}.</div>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">{{ formulario_cierre.observaciones.label }}</label>
+                        {{ formulario_cierre.observaciones }}
+                    </div>
+                    <button type="submit" class="btn btn-danger">Cerrar caja</button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+
+{% include "partials/_caja_movimientos.html" %}
+
+{% else %}
+
+<div class="row justify-content-center">
+    <div class="col-md-6">
+        <div class="card">
+            <div class="card-header">No hay ninguna caja abierta</div>
+            <div class="card-body">
+                <p class="text-muted">Para cobrar pedidos primero hay que abrir la caja.</p>
+                <form method="post" action="{% url 'caja_abrir' %}">
+                    {% csrf_token %}
+                    <div class="mb-3">
+                        <label class="form-label">{{ formulario_apertura.monto_inicial.label }}</label>
+                        {{ formulario_apertura.monto_inicial }}
+                        <div class="form-text">{{ formulario_apertura.monto_inicial.help_text }}</div>
+                    </div>
+                    <button type="submit" class="btn btn-success">Abrir caja</button>
+                </form>
+            </div>
+        </div>
+        {% if ultima_caja %}
+        <p class="text-muted small mt-3">
+            Última caja: <a href="{% url 'caja_detalle' ultima_caja.id %}">{{ ultima_caja }}</a>,
+            cerrada el {{ ultima_caja.fecha_cierre|date:"d/m H:i" }} con ${{ ultima_caja.monto_final|floatformat:"2g" }} en efectivo.
+        </p>
+        {% endif %}
+    </div>
+</div>
+
+{% endif %}
+{% endblock %}

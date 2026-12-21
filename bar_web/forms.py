@@ -1,8 +1,10 @@
+from decimal import Decimal
+
 from django import forms
 from django.utils import timezone
 from .models import (
     Categorias, Clientes, DetallePedido, EstadoReserva, IconosCategoria, Pedidos, Mesas, Productos,
-    Reservas, TipoMovimiento,
+    Reservas, TipoMovimiento, MedioDePago, TipoMovimientoCaja,
 )
 
 
@@ -321,3 +323,68 @@ class reservaForm(forms.ModelForm):
                 self.add_error('fecha_hora', f'La mesa {mesa.numero} ya está reservada a las '
                                              f'{timezone.localtime(superpuesta.fecha_hora):%H:%M} ({superpuesta.nombre}).')
         return datos
+
+
+class aperturaCajaForm(forms.Form):
+    monto_inicial = forms.DecimalField(
+        min_value=0,
+        max_digits=10,
+        decimal_places=2,
+        label='Efectivo inicial',
+        help_text='La plata que hay en la caja al arrancar el turno (el cambio).',
+        widget=forms.NumberInput(attrs={'class': 'form-control', 'min': '0', 'step': '0.01', 'autofocus': True}),
+    )
+
+
+class cobroForm(forms.Form):
+    medio_de_pago = forms.ChoiceField(
+        choices=MedioDePago.choices,
+        label='Medio de pago',
+        widget=forms.Select(attrs={'class': 'form-select'}),
+    )
+
+
+class movimientoCajaForm(forms.Form):
+    TIPOS = [
+        (TipoMovimientoCaja.INGRESO, 'Ingreso (entra plata)'),
+        (TipoMovimientoCaja.EGRESO, 'Egreso (sale plata)'),
+    ]
+
+    tipo = forms.ChoiceField(
+        choices=TIPOS,
+        label='Tipo',
+        widget=forms.RadioSelect(attrs={'class': 'form-check-input'}),
+    )
+    monto = forms.DecimalField(
+        min_value=Decimal('0.01'),
+        max_digits=10,
+        decimal_places=2,
+        label='Monto',
+        widget=forms.NumberInput(attrs={'class': 'form-control', 'min': '0.01', 'step': '0.01'}),
+    )
+    medio_de_pago = forms.ChoiceField(
+        choices=MedioDePago.choices,
+        label='Medio de pago',
+        widget=forms.Select(attrs={'class': 'form-select'}),
+    )
+    descripcion = forms.CharField(
+        max_length=200,
+        label='Descripción',
+        widget=forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: pago al proveedor de hielo'}),
+    )
+
+
+class cierreCajaForm(forms.Form):
+    efectivo_contado = forms.DecimalField(
+        min_value=0,
+        max_digits=10,
+        decimal_places=2,
+        label='Efectivo contado',
+        help_text='Contá la plata que hay en la caja y anotala acá.',
+        widget=forms.NumberInput(attrs={'class': 'form-control', 'min': '0', 'step': '0.01'}),
+    )
+    observaciones = forms.CharField(
+        required=False,
+        label='Observaciones',
+        widget=forms.Textarea(attrs={'class': 'form-control', 'rows': 2, 'placeholder': 'Ej: faltan $500, se dio mal un vuelto'}),
+    )

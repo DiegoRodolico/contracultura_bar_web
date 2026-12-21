@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+
+{% block header %}{{ caja }}{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h4 class="mb-0">💰 {{ caja }} <span class="badge {% if caja.abierta %}bg-success{% else %}bg-secondary{% endif %} fs-6">{{ caja.get_estado_display }}</span></h4>
+    <a href="{% url 'cajas_historial' %}" class="btn btn-outline-secondary">Volver</a>
+</div>
+
+<div class="card card-body mb-3">
+    <div class="row text-center g-3">
+        <div class="col-md">
+            <div class="small text-muted">Apertura</div>
+            <div class="fw-bold">{{ caja.fecha_apertura|date:"d/m/Y H:i" }}</div>
+            <div class="small text-muted">{{ caja.usuario.username|default:"" }}</div>
+        </div>
+        <div class="col-md">
+            <div class="small text-muted">Cierre</div>
+            <div class="fw-bold">{{ caja.fecha_cierre|date:"d/m/Y H:i"|default:"—" }}</div>
+        </div>
+        <div class="col-md">
+            <div class="small text-muted">Efectivo inicial</div>
+            <div class="fw-bold">${{ caja.monto_inicial|floatformat:"2g" }}</div>
+        </div>
+        {% if not caja.abierta %}
+        <div class="col-md">
+            <div class="small text-muted">Efectivo esperado</div>
+            <div class="fw-bold">${{ caja.efectivo_esperado|floatformat:"2g" }}</div>
+        </div>
+        <div class="col-md">
+            <div class="small text-muted">Efectivo contado</div>
+            <div class="fw-bold">${{ caja.monto_final|floatformat:"2g" }}</div>
+        </div>
+        <div class="col-md">
+            <div class="small text-muted">Diferencia</div>
+            <div class="fs-5 fw-bold {% if caja.diferencia < 0 %}text-danger{% elif caja.diferencia > 0 %}text-primary{% else %}text-success{% endif %}">
+                ${{ caja.diferencia|floatformat:"2g" }}
+            </div>
+            <div class="small text-muted">{% if caja.diferencia < 0 %}faltante{% elif caja.diferencia > 0 %}sobrante{% else %}cerró justo{% endif %}</div>
+        </div>
+        {% endif %}
+    </div>
+    {% if caja.observaciones %}
+    <hr>
+    <p class="mb-0"><strong>Observaciones:</strong> {{ caja.observaciones|linebreaksbr }}</p>
+    {% endif %}
+</div>
+
+{% include "partials/_caja_resumen.html" %}
+{% include "partials/_caja_movimientos.html" %}
+{% endblock %}

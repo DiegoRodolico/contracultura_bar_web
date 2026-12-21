@@ -12,12 +12,13 @@ from datetime import timedelta
 from django.core.paginator import Paginator
 from .models import (
     Clientes, Productos, Mesas, Pedidos, Categorias, DetallePedido, MovimientosInventario, TipoMovimiento,
-    Reservas, EstadoReserva, EstadoMesa,
+    Reservas, EstadoReserva, EstadoMesa, Cajas, CajaCerrada, EstadoCaja, TipoMovimientoCaja,
     ErrorDelBar, PedidoCerrado, ESTADOS_ABIERTOS, ESTADOS_CERRADOS,
 )
 from .forms import (
     clienteForm, pedidoForm, iniciarPedidoForm, editarDetalleForm, reponerStockForm,
     productoForm, categoriaForm, ajusteStockForm, filtroHistorialForm, reservaForm, observacionesPedidoForm,
+    aperturaCajaForm, cobroForm, movimientoCajaForm, cierreCajaForm,
 )
 import json
 from .analytics import (
@@ -578,6 +579,8 @@ def ticket_pedido(request, pedido_id):
         'detalles': pedido_actual.detallepedido_set.select_related('producto'),
         'formulario_pedido': formulario_pedido,
         'formulario_observaciones': observacionesPedidoForm(instance=pedido_actual),
+        'formulario_cobro': cobroForm(),
+        'hay_caja_abierta': Cajas.hay_una_abierta(),
         'mensaje_error': mensaje_error,
     })
 
@@ -641,11 +644,16 @@ def cambiar_estado_pedido(request, pedido_id):
 @require_POST
 def cerrar_pedido(request, pedido_id):
     pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
+    formulario_cobro = cobroForm(request.POST)
+    if not formulario_cobro.is_valid():
+        messages.error(request, 'Elegí el medio de pago para cobrar.')
+        return redirect('ticket_pedido', pedido_id=pedido_actual.id)
     try:
-        pedido_actual.entregar()
-        messages.success(request, f'Pedido #{pedido_actual.id} entregado.')
+        pedido_actual.cobrar(formulario_cobro.cleaned_data['medio_de_pago'], usuario=request.user)
+        messages.success(request, f'Pedido #{pedido_actual.id} cobrado (${pedido_actual.total}) y entregado.')
     except ErrorDelBar as error:
         messages.warning(request, str(error))
+        return redirect('ticket_pedido', pedido_id=pedido_actual.id)
     return redirect('pedido')
 
 
@@ -810,3 +818,100 @@ def analytics_view(request):
         'ventas_tipo_json': json.dumps(ventas_por_tipo(df)),
     }
     return render(request, 'analytics.html', contexto)
+
+
+ACCION_SEGUN_TIPO_DE_MOVIMIENTO = {
+    TipoMovimientoCaja.INGRESO: Cajas.registrar_ingreso,
+    TipoMovimientoCaja.EGRESO: Cajas.registrar_egreso,
+}
+
+
+def caja(request):
+    try:
+        caja_actual = Cajas.caja_abierta()
+    except CajaCerrada:
+        return render(request, 'caja.html', {
+            'formulario_apertura': aperturaCajaForm(),
+            'ultima_caja': Cajas.objects.filter(estado=EstadoCaja.CERRADA).first(),
+        })
+
+    return render(request, 'caja.html', {
+        'caja': caja_actual,
+        'movimientos': caja_actual.movimientoscaja_set.select_related('pedido', 'usuario'),
+        'resumen_por_medio_de_pago': caja_actual.resumen_por_medio_de_pago(),
+        'total_ventas': caja_actual.total_ventas(),
+        'efectivo_esperado': caja_actual.calcular_efectivo_esperado(),
+        'pedidos_abiertos': Pedidos.objects.filter(estado__in=ESTADOS_ABIERTOS).count(),
+        'formulario_movimiento': movimientoCajaForm(initial={'tipo': TipoMovimientoCaja.EGRESO}),
+        'formulario_cierre': cierreCajaForm(),
+    })
+
+
+@require_POST
+def caja_abrir(request):
+    formulario_apertura = aperturaCajaForm(request.POST)
+    if not formulario_apertura.is_valid():
+        messages.error(request, 'El efectivo inicial tiene que ser un monto válido.')
+        return redirect('caja')
+    try:
+        caja_nueva = Cajas.abrir(formulario_apertura.cleaned_data['monto_inicial'], request.user)
+        messages.success(request, f'{caja_nueva} abierta con ${caja_nueva.monto_inicial}.')
+    except ErrorDelBar as error:
+        messages.warning(request, str(error))
+    return redirect('caja')
+
+
+@require_POST
+def caja_movimiento(request):
+    formulario_movimiento = movimientoCajaForm(request.POST)
+    if not formulario_movimiento.is_valid():
+        messages.error(request, 'Revisá el movimiento: falta el tipo, el monto o la descripción.')
+        return redirect('caja')
+    datos = formulario_movimiento.cleaned_data
+    try:
+        caja_actual = Cajas.caja_abierta()
+        registrar_movimiento = ACCION_SEGUN_TIPO_DE_MOVIMIENTO[datos['tipo']]
+        registrar_movimiento(caja_actual, datos['monto'], datos['medio_de_pago'], datos['descripcion'], request.user)
+        messages.success(request, f'Movimiento registrado: {datos["descripcion"]} (${datos["monto"]}).')
+    except ErrorDelBar as error:
+        messages.warning(request, str(error))
+    return redirect('caja')
+
+
+@require_POST
+def caja_cerrar(request):
+    formulario_cierre = cierreCajaForm(request.POST)
+    if not formulario_cierre.is_valid():
+        messages.error(request, 'Anotá el efectivo que contaste para cerrar la caja.')
+        return redirect('caja')
+    try:
+        caja_actual = Cajas.caja_abierta()
+        caja_actual.cerrar(
+            formulario_cierre.cleaned_data['efectivo_contado'],
+            formulario_cierre.cleaned_data['observaciones'],
+        )
+        messages.success(request, f'{caja_actual} cerrada.')
+    except ErrorDelBar as error:
+        messages.warning(request, str(error))
+        return redirect('caja')
+    return redirect('caja_detalle', caja_id=caja_actual.id)
+
+
+def cajas_historial(request):
+    cajas_cerradas = Cajas.objects.filter(estado=EstadoCaja.CERRADA).select_related('usuario').annotate(
+        total_ventas=Sum('movimientoscaja__monto', filter=Q(movimientoscaja__tipo=TipoMovimientoCaja.VENTA)),
+        cantidad_ventas=Count('movimientoscaja', filter=Q(movimientoscaja__tipo=TipoMovimientoCaja.VENTA)),
+    ).order_by('-fecha_apertura')
+    return render(request, 'cajas_historial.html', {
+        'cajas': Paginator(cajas_cerradas, 30).get_page(request.GET.get('page')),
+    })
+
+
+def caja_detalle(request, caja_id):
+    caja_elegida = get_object_or_404(Cajas, id=caja_id)
+    return render(request, 'caja_detalle.html', {
+        'caja': caja_elegida,
+        'movimientos': caja_elegida.movimientoscaja_set.select_related('pedido', 'usuario'),
+        'resumen_por_medio_de_pago': caja_elegida.resumen_por_medio_de_pago(),
+        'total_ventas': caja_elegida.total_ventas(),
+    })

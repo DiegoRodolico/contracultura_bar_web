@@ -146,10 +146,7 @@
                                     </button>
                                 </form>
                                 {% else %}
-                                <form method="post" action="{% url 'cerrar_pedido' p.id %}" class="d-inline">
-                                    {% csrf_token %}
-                                    <button type="submit" class="btn btn-sm btn-success">Entregar</button>
-                                </form>
+                                <a href="{% url 'ticket_pedido' p.id %}#cobrar" class="btn btn-sm btn-success">💰 Cobrar</a>
                                 {% endif %}
                                 <form method="post" action="{% url 'cancelar_pedido' p.id %}" class="d-inline"
                                       onsubmit="return confirm('¿Cancelar el pedido #{{ p.id }}?');">

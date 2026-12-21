@@ -123,16 +123,42 @@
 
 
 
-<form method="post" action="{% url 'cerrar_pedido' pedido.id %}" class="d-inline">
-    {% csrf_token %}
-    <button type="submit" class="btn btn-success">Cerrar Pedido</button>
-</form>
+<div class="card mb-3 border-success" id="cobrar">
+    <div class="card-header">Cobrar y entregar</div>
+    <div class="card-body">
+        {% if hay_caja_abierta %}
+        <form method="post" action="{% url 'cerrar_pedido' pedido.id %}" class="row g-2 align-items-end">
+            {% csrf_token %}
+            <div class="col-md-5">
+                <label class="form-label">{{ formulario_cobro.medio_de_pago.label }}</label>
+                {{ formulario_cobro.medio_de_pago }}
+            </div>
+            <div class="col-md-auto">
+                <button type="submit" class="btn btn-success">Cobrar ${{ pedido.total|default_if_none:"0" }}</button>
+            </div>
+        </form>
+        {% else %}
+        <div class="alert alert-warning mb-0">
+            No hay una caja abierta: <a href="{% url 'caja' %}">abrí la caja</a> para poder cobrar.
+        </div>
+        {% endif %}
+    </div>
+</div>
+
 <form method="post" action="{% url 'cancelar_pedido' pedido.id %}" class="d-inline"
       onsubmit="return confirm('¿Cancelar el pedido #{{ pedido.id }}? Esta acción no se puede deshacer.');">
     {% csrf_token %}
     <button type="submit" class="btn btn-danger">Cancelar Pedido</button>
 </form>
 {% endif %}
+{% with cobro=pedido.movimientoscaja_set.first %}
+{% if cobro %}
+<div class="alert alert-success">
+    Cobrado ${{ cobro.monto }} con {{ cobro.get_medio_de_pago_display|lower }} el {{ cobro.fecha_movimiento|date:"d/m H:i" }}
+    (<a href="{% url 'caja_detalle' cobro.caja_id %}">{{ cobro.caja }}</a>).
+</div>
+{% endif %}
+{% endwith %}
 <a href="{% url 'pedido' %}" class="btn btn-outline-secondary">Volver a Pedidos</a>
 
 {% endblock %}

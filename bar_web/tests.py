@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from .analytics import obtener_dataframe_ventas
 from .models import (
-    Categorias, Clientes, DetallePedido, Mesas, MovimientosInventario, Pedidos, Productos, Reservas,
+    Cajas, CajaCerrada, CajaYaAbierta, MovimientosCaja, Categorias, Clientes, DetallePedido, Mesas, MovimientosInventario, Pedidos, Productos, Reservas,
     EstadoInvalido, PedidoCerrado, ReservaNoActiva, StockInsuficiente,
 )
 from .views import productos_con_stock_bajo
@@ -30,6 +30,7 @@ class BaseBarTest(TestConUsuario):
         )
         self.mesa = Mesas.objects.create(numero=1, estado='OCUPADA')
         self.pedido = Pedidos.objects.create(mesa=self.mesa, tipo='MESA', estado='PENDIENTE')
+        self.caja = Cajas.abrir(1000, self.usuario)
 
     def agregar(self, cantidad, producto=None):
         producto = producto or self.ipa
@@ -37,6 +38,9 @@ class BaseBarTest(TestConUsuario):
             reverse('ticket_pedido', args=[self.pedido.id]),
             {'producto': producto.id, 'cantidad': cantidad},
         )
+
+    def cobrar(self, medio_de_pago='EFECTIVO'):
+        return self.client.post(reverse('cerrar_pedido', args=[self.pedido.id]), {'medio_de_pago': medio_de_pago})
 
     def stock(self, producto=None):
         return Productos.objects.get(id=(producto or self.ipa).id).stock
@@ -56,7 +60,7 @@ class CancelarPedidoTests(BaseBarTest):
 
     def test_no_se_puede_cancelar_un_pedido_entregado(self):
         self.agregar(3)
-        self.client.post(reverse('cerrar_pedido', args=[self.pedido.id]))
+        self.cobrar()
         self.client.post(reverse('cancelar_pedido', args=[self.pedido.id]))
 
         self.pedido.refresh_from_db()
@@ -141,7 +145,7 @@ class PedidoCerradoTests(BaseBarTest):
         super().setUp()
         self.agregar(2)
         self.detalle = DetallePedido.objects.get()
-        self.client.post(reverse('cerrar_pedido', args=[self.pedido.id]))
+        self.cobrar()
 
     def test_no_se_agregan_productos(self):
         self.agregar(1)
@@ -279,7 +283,7 @@ class EstadoPedidoTests(BaseBarTest):
         self.assertEqual(self.stock(), 8)
 
     def test_pedido_cerrado_no_cambia(self):
-        self.client.post(reverse('cerrar_pedido', args=[self.pedido.id]))
+        self.cobrar()
         self.cambiar('PREPARANDO')
         self.assertEqual(self.estado(), 'ENTREGADO')
 
@@ -301,7 +305,7 @@ class EstadoPedidoTests(BaseBarTest):
 
         self.cambiar('LISTO')
         lista = self.client.get(reverse('pedido'))
-        self.assertContains(lista, 'Entregar')
+        self.assertContains(lista, reverse('ticket_pedido', args=[self.pedido.id]) + '#cobrar')
 
 
 class ProductoABMTests(TestConUsuario):
@@ -612,7 +616,7 @@ class ObservacionesPedidoTests(BaseBarTest):
         self.assertContains(self.client.get(reverse('pedido')), 'title="Sin cebolla"')
 
     def test_pedido_cerrado_no_se_edita(self):
-        self.client.post(reverse('cerrar_pedido', args=[self.pedido.id]))
+        self.cobrar()
         self.client.post(reverse('pedido_observaciones', args=[self.pedido.id]), {'observaciones': 'x'})
         self.pedido.refresh_from_db()
         self.assertFalse(self.pedido.observaciones)
@@ -644,7 +648,7 @@ class PuntosClientesTests(BaseBarTest):
     def test_un_punto_por_pedido_sin_importar_el_monto(self):
         self.agregar(9)
         self.assertEqual(self.puntos(), 0)
-        self.client.post(reverse('cerrar_pedido', args=[self.pedido.id]))
+        self.cobrar()
         self.assertEqual(self.puntos(), 1)
 
         barato = Pedidos.objects.create(cliente=self.cliente, tipo='BARRA')
@@ -658,8 +662,8 @@ class PuntosClientesTests(BaseBarTest):
 
     def test_entregar_dos_veces_no_suma_dos_veces(self):
         self.agregar(3)
-        self.client.post(reverse('cerrar_pedido', args=[self.pedido.id]))
-        self.client.post(reverse('cerrar_pedido', args=[self.pedido.id]))
+        self.cobrar()
+        self.cobrar()
         self.assertEqual(self.puntos(), 1)
 
     def test_pedido_sin_cliente_entrega_igual(self):
@@ -691,6 +695,117 @@ class PuntosClientesTests(BaseBarTest):
     def test_ticket_avisa_cuantos_puntos_suma(self):
         self.agregar(2)
         self.assertContains(self.client.get(reverse('ticket_pedido', args=[self.pedido.id])), 'suma puntos al entregarse')
+
+
+class CajaTests(BaseBarTest):
+    def caja_actual(self):
+        return Cajas.objects.get(id=self.caja.id)
+
+    def test_cobrar_registra_la_venta_y_entrega_el_pedido(self):
+        self.agregar(3)
+        self.cobrar('DEBITO')
+
+        self.pedido.refresh_from_db()
+        self.mesa.refresh_from_db()
+        venta = MovimientosCaja.objects.get()
+        self.assertEqual(self.pedido.estado, 'ENTREGADO')
+        self.assertEqual(self.mesa.estado, 'LIBRE')
+        self.assertEqual(venta.tipo, 'VENTA')
+        self.assertEqual(venta.monto, 3000)
+        self.assertEqual(venta.medio_de_pago, 'DEBITO')
+        self.assertEqual(venta.pedido, self.pedido)
+        self.assertEqual(venta.usuario, self.usuario)
+
+    def test_sin_caja_abierta_no_se_cobra(self):
+        self.agregar(2)
+        self.caja.cerrar(1000)
+        respuesta = self.cobrar()
+
+        self.pedido.refresh_from_db()
+        self.assertEqual(self.pedido.estado, 'PENDIENTE')
+        self.assertEqual(MovimientosCaja.objects.count(), 0)
+        self.assertRedirects(respuesta, reverse('ticket_pedido', args=[self.pedido.id]))
+        self.assertContains(self.client.get(reverse('ticket_pedido', args=[self.pedido.id])), 'abrí la caja')
+
+    def test_sin_medio_de_pago_no_se_cobra(self):
+        self.agregar(1)
+        self.client.post(reverse('cerrar_pedido', args=[self.pedido.id]))
+        self.pedido.refresh_from_db()
+        self.assertEqual(self.pedido.estado, 'PENDIENTE')
+
+    def test_cobrar_dos_veces_registra_una_sola_venta(self):
+        self.agregar(1)
+        self.cobrar()
+        self.cobrar()
+        self.assertEqual(MovimientosCaja.objects.count(), 1)
+
+    def test_no_se_abren_dos_cajas(self):
+        with self.assertRaises(CajaYaAbierta):
+            Cajas.abrir(500, self.usuario)
+        self.client.post(reverse('caja_abrir'), {'monto_inicial': 500})
+        self.assertEqual(Cajas.objects.count(), 1)
+
+    def test_abrir_desde_la_pantalla_guarda_el_usuario(self):
+        self.caja.cerrar(1000)
+        self.client.post(reverse('caja_abrir'), {'monto_inicial': 2500})
+        caja_nueva = Cajas.caja_abierta()
+        self.assertEqual(caja_nueva.monto_inicial, 2500)
+        self.assertEqual(caja_nueva.usuario, self.usuario)
+
+    def test_efectivo_esperado_suma_ventas_e_ingresos_y_resta_egresos_en_efectivo(self):
+        self.agregar(2)
+        self.cobrar('EFECTIVO')
+        otro_pedido = Pedidos.objects.create(tipo='BARRA')
+        otro_pedido.agregar_producto(self.ipa, 1)
+        otro_pedido.cobrar('CREDITO')
+
+        url = reverse('caja_movimiento')
+        self.client.post(url, {'tipo': 'INGRESO', 'monto': 300, 'medio_de_pago': 'EFECTIVO', 'descripcion': 'Cambio'})
+        self.client.post(url, {'tipo': 'EGRESO', 'monto': 500, 'medio_de_pago': 'EFECTIVO', 'descripcion': 'Hielo'})
+
+        totales = self.caja.total_por_medio_de_pago()
+        self.assertEqual(totales['EFECTIVO'], 2000 + 300 - 500)
+        self.assertEqual(totales['CREDITO'], 1000)
+        self.assertEqual(totales['QR'], 0)
+        self.assertEqual(self.caja.total_ventas(), 3000)
+        self.assertEqual(self.caja.calcular_efectivo_esperado(), 1000 + 1800)
+        self.assertEqual(MovimientosCaja.objects.get(descripcion='Hielo').monto, -500)
+
+    def test_movimiento_sin_descripcion_no_se_registra(self):
+        self.client.post(reverse('caja_movimiento'), {'tipo': 'EGRESO', 'monto': 500, 'medio_de_pago': 'EFECTIVO'})
+        self.assertEqual(MovimientosCaja.objects.count(), 0)
+
+    def test_cerrar_guarda_el_arqueo(self):
+        self.agregar(2)
+        self.cobrar('EFECTIVO')
+        respuesta = self.client.post(reverse('caja_cerrar'), {'efectivo_contado': 2900, 'observaciones': ' Faltan 100 '})
+
+        caja_cerrada = self.caja_actual()
+        self.assertRedirects(respuesta, reverse('caja_detalle', args=[caja_cerrada.id]))
+        self.assertEqual(caja_cerrada.estado, 'CERRADA')
+        self.assertEqual(caja_cerrada.efectivo_esperado, 3000)
+        self.assertEqual(caja_cerrada.monto_final, 2900)
+        self.assertEqual(caja_cerrada.diferencia, -100)
+        self.assertEqual(caja_cerrada.observaciones, 'Faltan 100')
+        self.assertIsNotNone(caja_cerrada.fecha_cierre)
+
+    def test_caja_cerrada_no_acepta_movimientos(self):
+        self.caja.cerrar(1000)
+        with self.assertRaises(CajaCerrada):
+            self.caja.registrar_ingreso(100, 'EFECTIVO', 'Cambio')
+        with self.assertRaises(CajaCerrada):
+            self.caja.cerrar(1000)
+
+    def test_las_pantallas_responden(self):
+        self.agregar(1)
+        self.cobrar('QR')
+        self.assertContains(self.client.get(reverse('caja')), 'Cerrar caja')
+        self.assertContains(self.client.get(reverse('ticket_pedido', args=[self.pedido.id])), 'qr / mercado pago')
+
+        self.caja.cerrar(900)
+        self.assertContains(self.client.get(reverse('caja')), 'Abrir caja')
+        self.assertContains(self.client.get(reverse('cajas_historial')), str(self.caja))
+        self.assertContains(self.client.get(reverse('caja_detalle', args=[self.caja.id])), 'faltante')
 
 
 @override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
