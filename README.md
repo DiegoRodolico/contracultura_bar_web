@@ -9,6 +9,7 @@ Aplicación web hecha con Django para manejar un bar: pedidos, mesas, stock, cli
 | Dashboard | `/` | Pedidos abiertos, lo facturado hoy, mesas libres y ocupadas, alertas de stock y últimos pedidos |
 | Pedidos | `/iniciar_pedido`, `/pedido` | Abrir un pedido (mesa, barra o para llevar) con observaciones, cargar productos, pasarlo por Pendiente → Preparando → Listo, cobrarlo o cancelarlo |
 | Caja | `/caja` | Abrir la caja con el efectivo inicial, cobrar pedidos con su medio de pago (efectivo, débito, crédito, transferencia, QR), registrar ingresos y egresos, y cerrar con arqueo (efectivo esperado contra contado). Sin caja abierta no se puede cobrar |
+| Promociones | `/promociones` | Happy hour a precio fijo y 2x1 del mismo producto, por categoría o producto, con días y horario propios (también pasada la medianoche). Se aplican solas según la hora en que se carga el producto, y el descuento sale en el pedido y en el ticket |
 | Ticket y comanda | botones en cada pedido | Cuenta o ticket para imprimir (o ver y guardar como PDF) y comanda para la cocina con solo lo nuevo de cada vuelta y las observaciones |
 | Configuración | `/configuracion` | Datos del ticket (nombre, dirección, teléfono, pie), ancho del papel (58 u 80 mm) y si se imprime solo al cobrar y al mandar a la cocina |
 | Mesas | `/mesas` | Plano visual de las mesas con su estado (libre, ocupada o reservada) |

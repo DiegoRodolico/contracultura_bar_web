@@ -56,10 +56,16 @@
             <tbody>
                 {% for d in detalles %}
                 <tr>
-                    <td>{{ d.producto.nombre }}</td>
+                    <td>
+                        {{ d.producto.nombre }}
+                        {% if d.promocion %}<span class="badge bg-warning text-dark ms-1">🏷️ {{ d.promocion.nombre }}</span>{% endif %}
+                    </td>
                     <td>{{ d.cantidad }}</td>
                     <td>{{ d.precio_unitario }}</td>
-                    <td>{{ d.subtotal }}</td>
+                    <td>
+                        {{ d.subtotal }}
+                        {% if d.descuento %}<div class="small text-success">−{{ d.descuento }} de descuento</div>{% endif %}
+                    </td>
                     <td>
                         {% if pedido.abierto %}
                         <a href="{% url 'editar_detalle' d.id %}" class="btn btn-sm btn-secondary">Editar</a>
@@ -78,6 +84,9 @@
         <p>Todavía no se cargaron productos en este pedido.</p>
         {% endif %}
 
+        {% if pedido.total_descuentos %}
+        <div class="text-success">Descuentos por promociones: −{{ pedido.total_descuentos }}</div>
+        {% endif %}
         <h5>Total: {{ pedido.total }}</h5>
 
         <div class="d-flex gap-2 flex-wrap mt-3">

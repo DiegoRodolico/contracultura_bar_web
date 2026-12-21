@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+
+{% block header %}Promociones{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <div>
+        <h4 class="mb-0">🏷️ Promociones</h4>
+        <div class="small text-muted">Se aplican solas al cargar el producto en el pedido, según el día y la hora.</div>
+    </div>
+    <a href="{% url 'promocion_nueva' %}" class="btn btn-success">+ Nueva promoción</a>
+</div>
+
+<div class="row g-3">
+    {% for promocion in promociones %}
+    <div class="col-lg-6">
+        <div class="card h-100 {% if promocion.esta_vigente %}border-success{% elif not promocion.activa %}opacity-75{% endif %}">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <strong>{{ promocion.nombre }}</strong>
+                {% if promocion.esta_vigente %}
+                    <span class="badge bg-success">Vigente ahora</span>
+                {% elif promocion.activa %}
+                    <span class="badge bg-secondary">Fuera de horario</span>
+                {% else %}
+                    <span class="badge bg-dark">Desactivada</span>
+                {% endif %}
+            </div>
+            <div class="card-body">
+                <p class="mb-1">
+                    <strong>{{ promocion.get_tipo_display }}</strong>
+                    {% if promocion.precio_fijo is not None and promocion.tipo == 'PRECIO_FIJO' %}: ${{ promocion.precio_fijo|floatformat:"2g" }} cada uno{% endif %}
+                </p>
+                <p class="mb-1">🕒 {{ promocion.texto_de_dias }}, de {{ promocion.hora_desde|time:"H:i" }} a {{ promocion.hora_hasta|time:"H:i" }}</p>
+                <p class="mb-0 small text-muted">
+                    {% for categoria in promocion.categorias.all %}{{ categoria.icono }} {{ categoria.nombre }}{% if not forloop.last %}, {% endif %}{% endfor %}
+                    {% if promocion.categorias.all and promocion.productos.all %} · {% endif %}
+                    {% for producto in promocion.productos.all %}{{ producto.nombre }}{% if not forloop.last %}, {% endif %}{% endfor %}
+                </p>
+            </div>
+            <div class="card-footer bg-white d-flex gap-2">
+                <a href="{% url 'promocion_editar' promocion.id %}" class="btn btn-sm btn-outline-primary">Editar</a>
+                <form method="post" action="{% url 'promocion_activar' promocion.id %}">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-sm btn-outline-secondary">{% if promocion.activa %}Desactivar{% else %}Activar{% endif %}</button>
+                </form>
+                <form method="post" action="{% url 'promocion_eliminar' promocion.id %}"
+                      onsubmit="return confirm('¿Eliminar la promoción {{ promocion.nombre|escapejs }}? Los pedidos que ya la usaron conservan su descuento.');">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-sm btn-outline-danger">Eliminar</button>
+                </form>
+            </div>
+        </div>
+    </div>
+    {% empty %}
+    <div class="col-12">
+        <div class="alert alert-info">
+            Todavía no hay promociones. Creá el <strong>happy hour de cervezas</strong> (precio fijo) y el <strong>2x1 de tragos</strong> con <a href="{% url 'promocion_nueva' %}">Nueva promoción</a>.
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% endblock %}

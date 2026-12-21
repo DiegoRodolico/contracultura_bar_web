@@ -22,12 +22,21 @@
 <div>{{ detalle.producto.nombre|default:"Producto borrado" }}</div>
 <div class="fila chico">
     <span>{{ detalle.cantidad }} x ${{ detalle.precio_unitario|floatformat:"2g" }}</span>
-    <span class="monto">${{ detalle.subtotal|floatformat:"2g" }}</span>
+    <span class="monto">${{ detalle.importe_sin_descuento|floatformat:"2g" }}</span>
 </div>
+{% if detalle.descuento %}
+<div class="fila chico">
+    <span>&nbsp;&nbsp;{{ detalle.promocion.nombre|default:"Promoción" }}</span>
+    <span class="monto">-${{ detalle.descuento|floatformat:"2g" }}</span>
+</div>
+{% endif %}
 {% empty %}
 <div class="centrado">Sin productos</div>
 {% endfor %}
 <div class="linea"></div>
+{% if pedido.total_descuentos %}
+<div class="fila"><span>Descuentos</span><span class="monto">-${{ pedido.total_descuentos|floatformat:"2g" }}</span></div>
+{% endif %}
 <div class="fila grande"><span>TOTAL</span><span class="monto">${{ pedido.total|default_if_none:0|floatformat:"2g" }}</span></div>
 {% if cobro %}
 <div class="fila"><span>Pagó con</span><span>{{ cobro.get_medio_de_pago_display }}</span></div>

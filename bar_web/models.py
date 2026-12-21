@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import models, transaction
-from django.db.models import F, Sum
+from django.db.models import F, Q, Sum
 from django.utils import timezone
 
 
@@ -384,8 +384,10 @@ class Pedidos(models.Model):
         self.verificar_abierto()
         producto.descontar_stock(cantidad, pedido=self)
 
-        detalle = self.detallepedido_set.filter(producto=producto).first() or DetallePedido(
+        promocion = Promocion.vigente_para(producto)
+        detalle = self.detallepedido_set.filter(producto=producto, promocion=promocion).first() or DetallePedido(
             pedido=self, producto=producto, cantidad=0, precio_unitario=producto.precio, costo_unitario=producto.costo,
+            promocion=promocion,
         )
         detalle.cantidad += cantidad
         detalle.calcular_subtotal()
@@ -417,6 +419,10 @@ class Pedidos(models.Model):
         self._finalizar(EstadoPedido.ENTREGADO)
         if self.cliente:
             self.cliente.sumar_puntos_por_pedido()
+
+    @property
+    def total_descuentos(self):
+        return self.detallepedido_set.aggregate(suma=Sum('descuento'))['suma'] or 0
 
     @property
     def cobro(self):
@@ -511,6 +517,82 @@ class Productos(models.Model):
         self.save()
 
 
+class TipoPromocion(models.TextChoices):
+    PRECIO_FIJO = 'PRECIO_FIJO', 'Precio fijo'
+    DOS_POR_UNO = 'DOS_POR_UNO', '2x1 (mismo producto)'
+
+
+class DiaDeLaSemana(models.IntegerChoices):
+    LUNES = 0, 'Lunes'
+    MARTES = 1, 'Martes'
+    MIERCOLES = 2, 'Miércoles'
+    JUEVES = 3, 'Jueves'
+    VIERNES = 4, 'Viernes'
+    SABADO = 5, 'Sábado'
+    DOMINGO = 6, 'Domingo'
+
+
+class Promocion(models.Model):
+    nombre = models.CharField(max_length=100)
+    tipo = models.CharField(max_length=11, choices=TipoPromocion.choices)
+    precio_fijo = models.DecimalField(max_digits=10, decimal_places=2, blank=True, null=True)
+    categorias = models.ManyToManyField(Categorias, blank=True)
+    productos = models.ManyToManyField(Productos, blank=True)
+    dias = models.CharField(max_length=13, default='0,1,2,3,4,5,6')
+    hora_desde = models.TimeField()
+    hora_hasta = models.TimeField()
+    activa = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ['nombre']
+
+    def __str__(self):
+        return self.nombre
+
+    @property
+    def dias_elegidos(self):
+        return frozenset(int(dia) for dia in self.dias.split(',') if dia)
+
+    @property
+    def texto_de_dias(self):
+        nombres_de_dias = [etiqueta for dia, etiqueta in DiaDeLaSemana.choices if dia in self.dias_elegidos]
+        return {7: 'Todos los días'}.get(len(nombres_de_dias), ', '.join(nombres_de_dias))
+
+    def esta_vigente(self, momento=None):
+        momento_local = timezone.localtime(momento or timezone.now())
+        hora = momento_local.time()
+        cruza_la_medianoche = self.hora_hasta <= self.hora_desde
+        dentro_del_horario = {
+            False: self.hora_desde <= hora < self.hora_hasta,
+            True: hora >= self.hora_desde or hora < self.hora_hasta,
+        }[cruza_la_medianoche]
+        return self.activa and momento_local.weekday() in self.dias_elegidos and dentro_del_horario
+
+    @classmethod
+    def vigente_para(cls, producto, momento=None):
+        promociones_del_producto = cls.objects.filter(activa=True).filter(
+            Q(productos=producto) | Q(categorias=producto.categoria_id)
+        ).distinct()
+        return next((promocion for promocion in promociones_del_producto if promocion.esta_vigente(momento)), None)
+
+    def _descuento_precio_fijo(self, precio_unitario, cantidad):
+        return max(precio_unitario - self.precio_fijo, 0) * cantidad
+
+    def _descuento_dos_por_uno(self, precio_unitario, cantidad):
+        return precio_unitario * (cantidad // 2)
+
+    def descuento_para(self, precio_unitario, cantidad):
+        calcular_descuento = {
+            TipoPromocion.PRECIO_FIJO: self._descuento_precio_fijo,
+            TipoPromocion.DOS_POR_UNO: self._descuento_dos_por_uno,
+        }[self.tipo]
+        return calcular_descuento(precio_unitario, cantidad)
+
+    def alternar_activa(self):
+        self.activa = not self.activa
+        self.save()
+
+
 class DetallePedido(models.Model):
     pedido = models.ForeignKey(Pedidos, models.CASCADE, blank=True, null=True)
     producto = models.ForeignKey(Productos, models.DO_NOTHING, blank=True, null=True)
@@ -518,11 +600,18 @@ class DetallePedido(models.Model):
     cantidad_comandada = models.IntegerField(default=0)
     precio_unitario = models.DecimalField(max_digits=10, decimal_places=2)
     costo_unitario = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    promocion = models.ForeignKey(Promocion, models.SET_NULL, blank=True, null=True)
+    descuento = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     subtotal = models.DecimalField(max_digits=10, decimal_places=2, blank=True, null=True)
     estado = models.CharField(max_length=20, choices=EstadoPedido.choices, default=EstadoPedido.PENDIENTE)
 
+    @property
+    def importe_sin_descuento(self):
+        return self.precio_unitario * self.cantidad
+
     def calcular_subtotal(self):
-        self.subtotal = self.precio_unitario * self.cantidad
+        self.descuento = self.promocion.descuento_para(self.precio_unitario, self.cantidad) if self.promocion else 0
+        self.subtotal = self.precio_unitario * self.cantidad - self.descuento
 
     @transaction.atomic
     def cambiar_cantidad(self, cantidad_nueva):

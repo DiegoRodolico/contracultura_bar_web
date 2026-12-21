@@ -1,4 +1,5 @@
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from django.contrib.messages import get_messages
@@ -11,7 +12,7 @@ from .analytics import (
     ganancia_por_producto, obtener_dataframe_ventas, resumen_de_cajas, resumen_general, ventas_por_medio_de_pago,
 )
 from .models import (
-    Cajas, CajaCerrada, CajaYaAbierta, MovimientosCaja, Categorias, Configuracion, NadaParaComandar, Clientes, DetallePedido, Mesas, MovimientosInventario, Pedidos, Productos, Reservas,
+    Cajas, CajaCerrada, CajaYaAbierta, MovimientosCaja, Categorias, Configuracion, NadaParaComandar, Promocion, Clientes, DetallePedido, Mesas, MovimientosInventario, Pedidos, Productos, Reservas,
     EstadoInvalido, PedidoCerrado, ReservaNoActiva, StockInsuficiente,
 )
 from .views import productos_con_stock_bajo
@@ -965,6 +966,134 @@ class TicketYComandaTests(BaseBarTest):
         self.assertFalse(configuracion.imprimir_comanda_al_enviar)
         self.assertEqual(configuracion.ancho_del_papel, 58)
         self.assertContains(self.client.get(reverse('ticket_impreso', args=[self.pedido.id])), 'Calle 123')
+
+
+HORA_ARGENTINA = ZoneInfo('America/Argentina/Buenos_Aires')
+VIERNES_19_HS = datetime(2026, 12, 18, 19, 0, tzinfo=HORA_ARGENTINA)
+VIERNES_17_HS = datetime(2026, 12, 18, 17, 0, tzinfo=HORA_ARGENTINA)
+
+
+class PromocionesTests(BaseBarTest):
+    def setUp(self):
+        super().setUp()
+        self.tragos = Categorias.objects.create(nombre='Tragos')
+        self.fernet = Productos.objects.create(nombre='Fernet', categoria=self.tragos, precio=3000, costo=1000, stock=20)
+        self.happy_hour = Promocion.objects.create(
+            nombre='Happy hour cervezas', tipo='PRECIO_FIJO', precio_fijo=600,
+            dias='0,1,2,3,4', hora_desde=time(18), hora_hasta=time(21),
+        )
+        self.happy_hour.categorias.add(self.categoria)
+        self.dos_por_uno = Promocion.objects.create(
+            nombre='2x1 tragos', tipo='DOS_POR_UNO', dias='4,5', hora_desde=time(22), hora_hasta=time(2),
+        )
+        self.dos_por_uno.categorias.add(self.tragos)
+
+    def agregar_a_las(self, momento, cantidad, producto=None):
+        with patch('django.utils.timezone.now', return_value=momento):
+            return self.agregar(cantidad, producto)
+
+    def test_horario_dias_y_medianoche(self):
+        self.assertTrue(self.happy_hour.esta_vigente(VIERNES_19_HS))
+        self.assertFalse(self.happy_hour.esta_vigente(VIERNES_17_HS))
+        self.assertFalse(self.happy_hour.esta_vigente(VIERNES_19_HS.replace(hour=21)))
+        self.assertFalse(self.happy_hour.esta_vigente(VIERNES_19_HS + timedelta(days=1)))
+        self.assertTrue(self.dos_por_uno.esta_vigente(VIERNES_19_HS.replace(hour=23, minute=30)))
+        self.assertTrue(self.dos_por_uno.esta_vigente(VIERNES_19_HS.replace(day=19, hour=1)))
+        self.assertFalse(self.dos_por_uno.esta_vigente(VIERNES_19_HS.replace(day=19, hour=2)))
+
+    def test_happy_hour_cobra_el_precio_fijo(self):
+        self.agregar_a_las(VIERNES_19_HS, 3)
+        detalle = DetallePedido.objects.get()
+        self.pedido.refresh_from_db()
+        self.assertEqual(detalle.promocion, self.happy_hour)
+        self.assertEqual(detalle.descuento, (1000 - 600) * 3)
+        self.assertEqual(detalle.subtotal, 1800)
+        self.assertEqual(self.pedido.total, 1800)
+        self.assertEqual(self.pedido.total_descuentos, 1200)
+
+    def test_fuera_de_horario_va_a_precio_normal_en_otra_linea(self):
+        self.agregar_a_las(VIERNES_17_HS, 1)
+        self.agregar_a_las(VIERNES_19_HS, 2)
+        self.agregar_a_las(VIERNES_19_HS, 1)
+
+        sin_promo = DetallePedido.objects.get(promocion=None)
+        con_promo = DetallePedido.objects.get(promocion=self.happy_hour)
+        self.assertEqual((sin_promo.cantidad, sin_promo.subtotal), (1, 1000))
+        self.assertEqual((con_promo.cantidad, con_promo.subtotal), (3, 1800))
+
+    def test_dos_por_uno_regala_uno_cada_dos_del_mismo_trago(self):
+        un_rato_despues_de_medianoche = VIERNES_19_HS.replace(day=19, hour=0, minute=30)
+        self.agregar_a_las(un_rato_despues_de_medianoche, 3, self.fernet)
+        detalle = DetallePedido.objects.get()
+        self.assertEqual(detalle.descuento, 3000)
+        self.assertEqual(detalle.subtotal, 6000)
+
+        detalle.cambiar_cantidad(4)
+        self.assertEqual(detalle.descuento, 6000)
+        self.assertEqual(detalle.subtotal, 6000)
+        self.assertEqual(self.stock(self.fernet), 16)
+
+    def test_promocion_desactivada_no_se_aplica(self):
+        self.happy_hour.alternar_activa()
+        self.agregar_a_las(VIERNES_19_HS, 1)
+        self.assertIsNone(DetallePedido.objects.get().promocion)
+
+    def test_producto_suelto_en_promocion(self):
+        self.dos_por_uno.productos.add(self.ipa)
+        self.assertEqual(Promocion.vigente_para(self.ipa, VIERNES_19_HS.replace(hour=23)), self.dos_por_uno)
+
+    def test_precio_fijo_mayor_al_de_lista_no_cobra_de_mas(self):
+        self.assertEqual(self.happy_hour.descuento_para(500, 2), 0)
+
+    def test_el_ticket_muestra_el_descuento(self):
+        self.agregar_a_las(VIERNES_19_HS, 2)
+        ticket = self.client.get(reverse('ticket_impreso', args=[self.pedido.id]))
+        self.assertContains(ticket, 'Happy hour cervezas')
+        self.assertContains(ticket, 'Descuentos')
+        self.assertContains(self.client.get(reverse('ticket_pedido', args=[self.pedido.id])), 'de descuento')
+
+    def test_la_ganancia_usa_el_precio_con_descuento(self):
+        self.agregar_a_las(VIERNES_19_HS, 2)
+        self.cobrar()
+        resumen = resumen_general(obtener_dataframe_ventas(dias=3650), 3650)
+        self.assertEqual(resumen['facturacion_total'], 1200)
+        self.assertEqual(resumen['ganancia_total'], 1200 - 800)
+
+    def test_crear_promocion_desde_la_pantalla(self):
+        respuesta = self.client.post(reverse('promocion_nueva'), {
+            'nombre': 'Happy hour artesanales', 'tipo': 'PRECIO_FIJO', 'precio_fijo': 2500,
+            'categorias': [self.categoria.id], 'dias': [0, 4], 'hora_desde': '18:00', 'hora_hasta': '20:30', 'activa': 'on',
+        })
+        self.assertRedirects(respuesta, reverse('promociones'))
+        promocion = Promocion.objects.get(nombre='Happy hour artesanales')
+        self.assertEqual(promocion.dias, '0,4')
+        self.assertEqual(promocion.texto_de_dias, 'Lunes, Viernes')
+        self.assertEqual((promocion.hora_desde, promocion.hora_hasta), (time(18), time(20, 30)))
+        formulario_edicion = self.client.get(reverse('promocion_editar', args=[promocion.id]))
+        self.assertContains(formulario_edicion, '<option value="18:00" selected>18:00</option>', html=True)
+        self.assertContains(formulario_edicion, '<option value="23:45">23:45</option>', html=True)
+        self.assertNotContains(formulario_edicion, 'type="time"')
+        self.assertNotContains(formulario_edicion, '<select name="productos"')
+
+    def test_validaciones_del_formulario(self):
+        respuesta = self.client.post(reverse('promocion_nueva'), {
+            'nombre': 'Sin nada', 'tipo': 'PRECIO_FIJO', 'dias': [0], 'hora_desde': '18:00', 'hora_hasta': '20:00',
+        })
+        self.assertContains(respuesta, 'Poné el precio que se cobra durante la promo.')
+        self.assertContains(respuesta, 'Elegí al menos una categoría o un producto.')
+        self.assertEqual(Promocion.objects.count(), 2)
+
+    def test_pantalla_activar_y_eliminar(self):
+        self.assertContains(self.client.get(reverse('promociones')), '2x1 tragos')
+        self.client.post(reverse('promocion_activar', args=[self.dos_por_uno.id]))
+        self.dos_por_uno.refresh_from_db()
+        self.assertFalse(self.dos_por_uno.activa)
+
+        self.agregar_a_las(VIERNES_19_HS, 1)
+        self.client.post(reverse('promocion_eliminar', args=[self.happy_hour.id]))
+        detalle = DetallePedido.objects.get()
+        self.assertIsNone(detalle.promocion)
+        self.assertEqual(detalle.subtotal, 600)
 
 
 @override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])

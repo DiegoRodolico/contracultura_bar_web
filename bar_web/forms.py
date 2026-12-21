@@ -1,10 +1,12 @@
+from datetime import datetime
 from decimal import Decimal
 
 from django import forms
 from django.utils import timezone
 from .models import (
     Categorias, Clientes, DetallePedido, EstadoReserva, IconosCategoria, Pedidos, Mesas, Productos,
-    Reservas, TipoMovimiento, MedioDePago, TipoMovimientoCaja, Configuracion,
+    Reservas, TipoMovimiento, MedioDePago, TipoMovimientoCaja, Configuracion, Promocion, TipoPromocion,
+    DiaDeLaSemana,
 )
 
 
@@ -419,3 +421,78 @@ class configuracionForm(forms.ModelForm):
             'imprimir_ticket_al_cobrar': forms.CheckboxInput(attrs={'class': 'form-check-input'}),
             'imprimir_comanda_al_enviar': forms.CheckboxInput(attrs={'class': 'form-check-input'}),
         }
+
+
+HORARIOS_CADA_15_MINUTOS = [
+    (f'{hora:02d}:{minutos:02d}', f'{hora:02d}:{minutos:02d}') for hora in range(24) for minutos in (0, 15, 30, 45)
+]
+
+
+def texto_a_hora(texto):
+    return datetime.strptime(texto, '%H:%M').time()
+
+
+class promocionForm(forms.ModelForm):
+    hora_desde = forms.TypedChoiceField(
+        choices=HORARIOS_CADA_15_MINUTOS,
+        coerce=texto_a_hora,
+        label='Desde las',
+        widget=forms.Select(attrs={'class': 'form-select'}),
+    )
+    hora_hasta = forms.TypedChoiceField(
+        choices=HORARIOS_CADA_15_MINUTOS,
+        coerce=texto_a_hora,
+        label='Hasta las',
+        help_text='Si es menor que "Desde las", la promo sigue después de medianoche.',
+        widget=forms.Select(attrs={'class': 'form-select'}),
+    )
+    dias = forms.TypedMultipleChoiceField(
+        choices=DiaDeLaSemana.choices,
+        coerce=int,
+        label='Días',
+        widget=forms.CheckboxSelectMultiple(attrs={'class': 'form-check-input'}),
+    )
+
+    class Meta:
+        model = Promocion
+        fields = ['nombre', 'tipo', 'precio_fijo', 'categorias', 'productos', 'dias', 'hora_desde', 'hora_hasta', 'activa']
+        labels = {
+            'nombre': 'Nombre',
+            'tipo': 'Tipo de promoción',
+            'precio_fijo': 'Precio fijo',
+            'categorias': 'Categorías en promoción',
+            'productos': 'Productos sueltos en promoción',
+            'activa': 'Activa',
+        }
+        help_texts = {
+            'precio_fijo': 'Solo para "Precio fijo": lo que se cobra cada unidad durante la promo.',
+            'categorias': 'Entran todos los productos de las categorías tildadas.',
+            'productos': 'Opcional, para sumar productos de otras categorías.',
+        }
+        widgets = {
+            'nombre': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: Happy hour cervezas'}),
+            'tipo': forms.Select(attrs={'class': 'form-select'}),
+            'precio_fijo': forms.NumberInput(attrs={'class': 'form-control', 'min': '0', 'step': '0.01'}),
+            'categorias': forms.CheckboxSelectMultiple(attrs={'class': 'form-check-input'}),
+            'productos': forms.CheckboxSelectMultiple(attrs={'class': 'form-check-input'}),
+            'activa': forms.CheckboxInput(attrs={'class': 'form-check-input'}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['categorias'].queryset = Categorias.objects.order_by('nombre')
+        self.fields['productos'].queryset = Productos.objects.filter(activo=True).order_by('categoria__nombre', 'nombre')
+        self.initial['dias'] = sorted(self.instance.dias_elegidos)
+        self.initial['hora_desde'] = f'{self.instance.hora_desde:%H:%M}' if self.instance.hora_desde else '18:00'
+        self.initial['hora_hasta'] = f'{self.instance.hora_hasta:%H:%M}' if self.instance.hora_hasta else '21:00'
+
+    def clean_dias(self):
+        return ','.join(str(dia) for dia in sorted(self.cleaned_data['dias']))
+
+    def clean(self):
+        datos = super().clean()
+        if datos.get('tipo') == TipoPromocion.PRECIO_FIJO and datos.get('precio_fijo') is None:
+            self.add_error('precio_fijo', 'Poné el precio que se cobra durante la promo.')
+        if not datos.get('categorias') and not datos.get('productos'):
+            raise forms.ValidationError('Elegí al menos una categoría o un producto.')
+        return datos

@@ -17,6 +17,14 @@
                 {% if campo.widget_type == 'checkbox' %}
                     {{ campo }}
                     <label for="{{ campo.id_for_label }}" class="form-check-label">{{ campo.label }}</label>
+                {% elif campo.widget_type == 'checkboxselectmultiple' %}
+                    <div class="form-label">{{ campo.label }}</div>
+                    {% for opcion in campo %}
+                    <div class="form-check form-check-inline">
+                        {{ opcion.tag }}
+                        <label for="{{ opcion.id_for_label }}" class="form-check-label">{{ opcion.choice_label }}</label>
+                    </div>
+                    {% endfor %}
                 {% else %}
                     <label for="{{ campo.id_for_label }}" class="form-label">{{ campo.label }}</label>
                     {{ campo }}

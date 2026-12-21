@@ -12,13 +12,13 @@ from datetime import timedelta
 from django.core.paginator import Paginator
 from .models import (
     Clientes, Productos, Mesas, Pedidos, Categorias, DetallePedido, MovimientosInventario, TipoMovimiento,
-    Reservas, EstadoReserva, EstadoMesa, Cajas, CajaCerrada, EstadoCaja, TipoMovimientoCaja, Configuracion,
+    Reservas, EstadoReserva, EstadoMesa, Cajas, CajaCerrada, EstadoCaja, TipoMovimientoCaja, Configuracion, Promocion,
     ErrorDelBar, PedidoCerrado, ESTADOS_ABIERTOS, ESTADOS_CERRADOS,
 )
 from .forms import (
     clienteForm, pedidoForm, iniciarPedidoForm, editarDetalleForm, reponerStockForm,
     productoForm, categoriaForm, ajusteStockForm, filtroHistorialForm, reservaForm, observacionesPedidoForm,
-    aperturaCajaForm, cobroForm, movimientoCajaForm, cierreCajaForm, configuracionForm,
+    aperturaCajaForm, cobroForm, movimientoCajaForm, cierreCajaForm, configuracionForm, promocionForm,
 )
 import json
 from .analytics import (
@@ -509,8 +509,10 @@ def _mesas_para_grid():
     mesas_qs = list(Mesas.objects.order_by('numero'))
 
     proxima_reserva = {}
-    reservas_de_hoy = Reservas.objects.filter(estado=EstadoReserva.ACTIVA, fecha_hora__date=timezone.localdate())
-    for reserva in reservas_de_hoy:
+    reservas_de_las_proximas_horas = Reservas.objects.filter(
+        estado=EstadoReserva.ACTIVA, fecha_hora__lte=timezone.now() + timedelta(hours=12),
+    )
+    for reserva in reservas_de_las_proximas_horas:
         proxima_reserva.setdefault(reserva.mesa_id, reserva)
 
     cantidad_por_estado = Counter(mesa.estado for mesa in mesas_qs)
@@ -980,3 +982,64 @@ def configuracion(request):
         'texto_boton': 'Guardar',
         'url_cancelar': reverse('dashboard'),
     })
+
+
+def promociones(request):
+    return render(request, 'promociones.html', {
+        'promociones': Promocion.objects.prefetch_related('categorias', 'productos'),
+    })
+
+
+def promocion_nueva(request):
+    formulario_promocion = promocionForm(request.POST or None)
+
+    if request.method == 'POST' and formulario_promocion.is_valid():
+        promocion_creada = formulario_promocion.save()
+        messages.success(request, f'Promoción "{promocion_creada}" creada.')
+        return redirect('promociones')
+
+    return render(request, 'formulario.html', {
+        'formulario': formulario_promocion,
+        'titulo': 'Nueva promoción',
+        'texto_boton': 'Crear promoción',
+        'url_cancelar': reverse('promociones'),
+    })
+
+
+def promocion_editar(request, promocion_id):
+    promocion_actual = get_object_or_404(Promocion, id=promocion_id)
+    formulario_promocion = promocionForm(request.POST or None, instance=promocion_actual)
+
+    if request.method == 'POST' and formulario_promocion.is_valid():
+        formulario_promocion.save()
+        messages.success(request, f'Promoción "{promocion_actual}" guardada.')
+        return redirect('promociones')
+
+    return render(request, 'formulario.html', {
+        'formulario': formulario_promocion,
+        'titulo': f'Editar promoción: {promocion_actual}',
+        'texto_boton': 'Guardar cambios',
+        'url_cancelar': reverse('promociones'),
+    })
+
+
+MENSAJE_SEGUN_PROMOCION_ACTIVA = {
+    True: 'Promoción "{}" activada.',
+    False: 'Promoción "{}" desactivada.',
+}
+
+
+@require_POST
+def promocion_activar(request, promocion_id):
+    promocion_actual = get_object_or_404(Promocion, id=promocion_id)
+    promocion_actual.alternar_activa()
+    messages.success(request, MENSAJE_SEGUN_PROMOCION_ACTIVA[promocion_actual.activa].format(promocion_actual))
+    return redirect('promociones')
+
+
+@require_POST
+def promocion_eliminar(request, promocion_id):
+    promocion_actual = get_object_or_404(Promocion, id=promocion_id)
+    promocion_actual.delete()
+    messages.success(request, f'Promoción "{promocion_actual}" eliminada.')
+    return redirect('promociones')
