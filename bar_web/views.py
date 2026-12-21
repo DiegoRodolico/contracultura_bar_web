@@ -12,13 +12,13 @@ from datetime import timedelta
 from django.core.paginator import Paginator
 from .models import (
     Clientes, Productos, Mesas, Pedidos, Categorias, DetallePedido, MovimientosInventario, TipoMovimiento,
-    Reservas, EstadoReserva, EstadoMesa, Cajas, CajaCerrada, EstadoCaja, TipoMovimientoCaja,
+    Reservas, EstadoReserva, EstadoMesa, Cajas, CajaCerrada, EstadoCaja, TipoMovimientoCaja, Configuracion,
     ErrorDelBar, PedidoCerrado, ESTADOS_ABIERTOS, ESTADOS_CERRADOS,
 )
 from .forms import (
     clienteForm, pedidoForm, iniciarPedidoForm, editarDetalleForm, reponerStockForm,
     productoForm, categoriaForm, ajusteStockForm, filtroHistorialForm, reservaForm, observacionesPedidoForm,
-    aperturaCajaForm, cobroForm, movimientoCajaForm, cierreCajaForm,
+    aperturaCajaForm, cobroForm, movimientoCajaForm, cierreCajaForm, configuracionForm,
 )
 import json
 from .analytics import (
@@ -654,7 +654,50 @@ def cerrar_pedido(request, pedido_id):
     except ErrorDelBar as error:
         messages.warning(request, str(error))
         return redirect('ticket_pedido', pedido_id=pedido_actual.id)
+    if Configuracion.actual().imprimir_ticket_al_cobrar:
+        return redirect(reverse('ticket_impreso', args=[pedido_actual.id]) + '?imprimir=1')
     return redirect('pedido')
+
+
+def ticket_impreso(request, pedido_id):
+    pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
+    return render(request, 'ticket_impreso.html', {
+        'pedido': pedido_actual,
+        'detalles': pedido_actual.detallepedido_set.select_related('producto'),
+        'cobro': pedido_actual.cobro,
+        'configuracion': Configuracion.actual(),
+        'imprimir_automaticamente': request.GET.get('imprimir') == '1',
+    })
+
+
+@require_POST
+def enviar_comanda(request, pedido_id):
+    pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
+    try:
+        lineas_nuevas = pedido_actual.enviar_comanda()
+    except ErrorDelBar as error:
+        messages.warning(request, str(error))
+        return redirect('ticket_pedido', pedido_id=pedido_actual.id)
+    configuracion = Configuracion.actual()
+    return render(request, 'comanda.html', {
+        'pedido': pedido_actual,
+        'lineas': lineas_nuevas,
+        'configuracion': configuracion,
+        'imprimir_automaticamente': configuracion.imprimir_comanda_al_enviar,
+    })
+
+
+def comanda_completa(request, pedido_id):
+    pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
+    return render(request, 'comanda.html', {
+        'pedido': pedido_actual,
+        'lineas': [
+            (detalle.producto, detalle.cantidad)
+            for detalle in pedido_actual.detallepedido_set.select_related('producto')
+        ],
+        'es_reimpresion': True,
+        'configuracion': Configuracion.actual(),
+    })
 
 
 @require_POST
@@ -914,4 +957,20 @@ def caja_detalle(request, caja_id):
         'movimientos': caja_elegida.movimientoscaja_set.select_related('pedido', 'usuario'),
         'resumen_por_medio_de_pago': caja_elegida.resumen_por_medio_de_pago(),
         'total_ventas': caja_elegida.total_ventas(),
+    })
+
+
+def configuracion(request):
+    formulario_configuracion = configuracionForm(request.POST or None, instance=Configuracion.actual())
+
+    if request.method == 'POST' and formulario_configuracion.is_valid():
+        formulario_configuracion.save()
+        messages.success(request, 'Configuración guardada.')
+        return redirect('configuracion')
+
+    return render(request, 'formulario.html', {
+        'formulario': formulario_configuracion,
+        'titulo': 'Configuración del ticket y la impresora',
+        'texto_boton': 'Guardar',
+        'url_cancelar': reverse('dashboard'),
     })

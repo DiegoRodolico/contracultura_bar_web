@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block titulo %}{% endblock %}</title>
+    <style>
+        @page {
+            size: {{ configuracion.ancho_del_papel }}mm auto;
+            margin: 0;
+        }
+        body {
+            margin: 0;
+            background: #e9ecef;
+            font-family: "Courier New", monospace;
+            font-size: {% if configuracion.ancho_del_papel == 58 %}11px{% else %}13px{% endif %};
+            color: #000;
+        }
+        .barra {
+            display: flex;
+            justify-content: center;
+            gap: 8px;
+            padding: 12px;
+            font-family: system-ui, sans-serif;
+        }
+        .barra button, .barra a {
+            padding: 8px 16px;
+            border: 1px solid #6c757d;
+            border-radius: 6px;
+            background: #fff;
+            color: #212529;
+            text-decoration: none;
+            font-size: 14px;
+            cursor: pointer;
+        }
+        .barra .principal {
+            background: #198754;
+            border-color: #198754;
+            color: #fff;
+        }
+        .papel {
+            width: {{ configuracion.ancho_del_papel }}mm;
+            box-sizing: border-box;
+            margin: 0 auto 24px;
+            padding: 4mm;
+            background: #fff;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, .15);
+        }
+        .centrado { text-align: center; }
+        .grande { font-size: 1.4em; font-weight: bold; }
+        .linea { border-top: 1px dashed #000; margin: 6px 0; }
+        .fila { display: flex; justify-content: space-between; gap: 6px; }
+        .fila .monto { white-space: nowrap; }
+        .chico { font-size: .85em; }
+        @media print {
+            body { background: #fff; }
+            .barra { display: none; }
+            .papel { margin: 0; box-shadow: none; }
+        }
+    </style>
+</head>
+<body>
+    <div class="barra">
+        <button type="button" class="principal" onclick="window.print()">🖨 Imprimir</button>
+        {% block botones %}{% endblock %}
+    </div>
+    <div class="papel">
+        {% block papel %}{% endblock %}
+    </div>
+    {% if imprimir_automaticamente %}
+    <script>window.addEventListener('load', () => window.print());</script>
+    {% endif %}
+</body>
+</html>

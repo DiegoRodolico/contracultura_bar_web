@@ -79,6 +79,24 @@
         {% endif %}
 
         <h5>Total: {{ pedido.total }}</h5>
+
+        <div class="d-flex gap-2 flex-wrap mt-3">
+            <a href="{% url 'ticket_impreso' pedido.id %}" class="btn btn-outline-dark">
+                🧾 {% if pedido.abierto %}Ver la cuenta{% else %}Ver el ticket{% endif %}
+            </a>
+            {% if pedido.abierto %}
+            <form method="post" action="{% url 'enviar_comanda' pedido.id %}" class="d-inline">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-warning" {% if not pedido.unidades_sin_comandar %}disabled{% endif %}>
+                    👨‍🍳 Mandar a la cocina
+                    {% if pedido.unidades_sin_comandar %}({{ pedido.unidades_sin_comandar }} nuevo{{ pedido.unidades_sin_comandar|pluralize }}){% endif %}
+                </button>
+            </form>
+            {% endif %}
+            {% if detalles %}
+            <a href="{% url 'comanda_completa' pedido.id %}" class="btn btn-outline-secondary">Reimprimir comanda completa</a>
+            {% endif %}
+        </div>
     </div>
 </div>
 

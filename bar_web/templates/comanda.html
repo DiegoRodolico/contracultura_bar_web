@@ -1,0 +1,25 @@
+{% extends "base_impresion.html" %}
+
+{% block titulo %}Comanda pedido #{{ pedido.id }}{% endblock %}
+
+{% block botones %}
+<a href="{% url 'ticket_pedido' pedido.id %}">Volver al pedido</a>
+{% endblock %}
+
+{% block papel %}
+<div class="centrado grande">COMANDA</div>
+{% if es_reimpresion %}<div class="centrado">(pedido completo - reimpresión)</div>{% endif %}
+<div class="linea"></div>
+<div class="grande">{% if pedido.mesa %}MESA {{ pedido.mesa.numero }}{% else %}{{ pedido.get_tipo_display|upper }}{% endif %}</div>
+<div class="fila"><span>Pedido #{{ pedido.id }}</span><span>{% now "H:i" %}</span></div>
+<div class="linea"></div>
+{% for producto, cantidad in lineas %}
+<div class="grande">{{ cantidad }} x {{ producto.nombre|default:"Producto borrado" }}</div>
+{% empty %}
+<div class="centrado">Sin productos</div>
+{% endfor %}
+{% if pedido.observaciones %}
+<div class="linea"></div>
+<div><strong>OBS:</strong> {{ pedido.observaciones|linebreaksbr }}</div>
+{% endif %}
+{% endblock %}

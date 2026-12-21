@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from .analytics import obtener_dataframe_ventas
 from .models import (
-    Cajas, CajaCerrada, CajaYaAbierta, MovimientosCaja, Categorias, Clientes, DetallePedido, Mesas, MovimientosInventario, Pedidos, Productos, Reservas,
+    Cajas, CajaCerrada, CajaYaAbierta, MovimientosCaja, Categorias, Configuracion, NadaParaComandar, Clientes, DetallePedido, Mesas, MovimientosInventario, Pedidos, Productos, Reservas,
     EstadoInvalido, PedidoCerrado, ReservaNoActiva, StockInsuficiente,
 )
 from .views import productos_con_stock_bajo
@@ -806,6 +806,107 @@ class CajaTests(BaseBarTest):
         self.assertContains(self.client.get(reverse('caja')), 'Abrir caja')
         self.assertContains(self.client.get(reverse('cajas_historial')), str(self.caja))
         self.assertContains(self.client.get(reverse('caja_detalle', args=[self.caja.id])), 'faltante')
+
+
+class TicketYComandaTests(BaseBarTest):
+    def setUp(self):
+        super().setUp()
+        self.fernet = Productos.objects.create(nombre='Fernet', precio=3000, costo=1000, stock=10)
+
+    def enviar_comanda(self):
+        return self.client.post(reverse('enviar_comanda', args=[self.pedido.id]))
+
+    def test_configuracion_unica_con_valores_por_defecto(self):
+        configuracion = Configuracion.actual()
+        self.assertEqual(Configuracion.actual().id, configuracion.id)
+        self.assertEqual(Configuracion.objects.count(), 1)
+        self.assertFalse(configuracion.imprimir_ticket_al_cobrar)
+        self.assertEqual(configuracion.ancho_del_papel, 80)
+
+    def test_ticket_muestra_productos_total_y_medio_de_pago(self):
+        self.agregar(2)
+        respuesta_abierto = self.client.get(reverse('ticket_impreso', args=[self.pedido.id]))
+        self.assertContains(respuesta_abierto, 'TODAVÍA SIN COBRAR')
+        self.assertContains(respuesta_abierto, 'no válido como factura')
+
+        self.cobrar('TRANSFERENCIA')
+        respuesta = self.client.get(reverse('ticket_impreso', args=[self.pedido.id]))
+        self.assertContains(respuesta, 'IPA')
+        self.assertContains(respuesta, 'Mesa 1')
+        self.assertContains(respuesta, 'Transferencia')
+        self.assertNotContains(respuesta, 'window.print());')
+
+    def test_sin_impresora_cobrar_vuelve_a_la_lista(self):
+        self.agregar(1)
+        self.assertRedirects(self.cobrar(), reverse('pedido'))
+
+    def test_con_impresora_cobrar_abre_el_ticket_y_lo_imprime(self):
+        Configuracion.objects.update_or_create(id=1, defaults={'imprimir_ticket_al_cobrar': True})
+        self.agregar(1)
+        url_ticket = reverse('ticket_impreso', args=[self.pedido.id]) + '?imprimir=1'
+        self.assertRedirects(self.cobrar(), url_ticket)
+        self.assertContains(self.client.get(url_ticket), 'window.print());')
+
+    def test_comanda_manda_solo_lo_nuevo(self):
+        self.agregar(2)
+        self.agregar(1, self.fernet)
+        primera = self.enviar_comanda()
+        self.assertContains(primera, '2 x IPA')
+        self.assertContains(primera, '1 x Fernet')
+
+        self.agregar(3)
+        segunda = self.enviar_comanda()
+        self.assertContains(segunda, '3 x IPA')
+        self.assertNotContains(segunda, 'Fernet')
+
+    def test_sin_nada_nuevo_no_se_manda_comanda(self):
+        self.agregar(1)
+        self.pedido.enviar_comanda()
+        with self.assertRaises(NadaParaComandar):
+            self.pedido.enviar_comanda()
+        self.assertRedirects(self.enviar_comanda(), reverse('ticket_pedido', args=[self.pedido.id]))
+
+    def test_unidades_sin_comandar(self):
+        self.agregar(2)
+        self.agregar(1, self.fernet)
+        self.assertEqual(self.pedido.unidades_sin_comandar, 3)
+        self.pedido.enviar_comanda()
+        self.assertEqual(self.pedido.unidades_sin_comandar, 0)
+        self.assertContains(self.client.get(reverse('ticket_pedido', args=[self.pedido.id])), 'Mandar a la cocina')
+
+    def test_pedido_cerrado_no_manda_comanda(self):
+        self.agregar(1)
+        self.cobrar()
+        self.enviar_comanda()
+        self.assertEqual(DetallePedido.objects.get().cantidad_comandada, 0)
+
+    def test_comanda_lleva_observaciones_y_se_imprime_si_esta_activado(self):
+        Configuracion.objects.update_or_create(id=1, defaults={'imprimir_comanda_al_enviar': True})
+        self.pedido.actualizar_observaciones('Sin hielo')
+        self.agregar(1)
+        respuesta = self.enviar_comanda()
+        self.assertContains(respuesta, 'Sin hielo')
+        self.assertContains(respuesta, 'window.print());')
+
+    def test_reimprimir_comanda_completa_no_marca_nada(self):
+        self.agregar(2)
+        self.pedido.enviar_comanda()
+        self.agregar(1)
+        respuesta = self.client.get(reverse('comanda_completa', args=[self.pedido.id]))
+        self.assertContains(respuesta, '3 x IPA')
+        self.assertEqual(self.pedido.unidades_sin_comandar, 1)
+
+    def test_guardar_configuracion(self):
+        respuesta = self.client.post(reverse('configuracion'), {
+            'nombre_del_bar': 'Contracultura', 'direccion': 'Calle 123', 'telefono': '',
+            'pie_del_ticket': 'Volvé pronto', 'ancho_del_papel': 58, 'imprimir_ticket_al_cobrar': 'on',
+        })
+        self.assertRedirects(respuesta, reverse('configuracion'))
+        configuracion = Configuracion.actual()
+        self.assertTrue(configuracion.imprimir_ticket_al_cobrar)
+        self.assertFalse(configuracion.imprimir_comanda_al_enviar)
+        self.assertEqual(configuracion.ancho_del_papel, 58)
+        self.assertContains(self.client.get(reverse('ticket_impreso', args=[self.pedido.id])), 'Calle 123')
 
 
 @override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])

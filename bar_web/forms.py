@@ -4,7 +4,7 @@ from django import forms
 from django.utils import timezone
 from .models import (
     Categorias, Clientes, DetallePedido, EstadoReserva, IconosCategoria, Pedidos, Mesas, Productos,
-    Reservas, TipoMovimiento, MedioDePago, TipoMovimientoCaja,
+    Reservas, TipoMovimiento, MedioDePago, TipoMovimientoCaja, Configuracion,
 )
 
 
@@ -388,3 +388,34 @@ class cierreCajaForm(forms.Form):
         label='Observaciones',
         widget=forms.Textarea(attrs={'class': 'form-control', 'rows': 2, 'placeholder': 'Ej: faltan $500, se dio mal un vuelto'}),
     )
+
+
+class configuracionForm(forms.ModelForm):
+    class Meta:
+        model = Configuracion
+        fields = [
+            'nombre_del_bar', 'direccion', 'telefono', 'pie_del_ticket', 'ancho_del_papel',
+            'imprimir_ticket_al_cobrar', 'imprimir_comanda_al_enviar',
+        ]
+        labels = {
+            'nombre_del_bar': 'Nombre del bar',
+            'direccion': 'Dirección',
+            'telefono': 'Teléfono',
+            'pie_del_ticket': 'Texto al pie del ticket',
+            'ancho_del_papel': 'Ancho del papel de la impresora',
+            'imprimir_ticket_al_cobrar': 'Imprimir el ticket automáticamente al cobrar',
+            'imprimir_comanda_al_enviar': 'Imprimir la comanda automáticamente al mandarla a la cocina',
+        }
+        help_texts = {
+            'imprimir_ticket_al_cobrar': 'Dejalo apagado mientras no haya impresora: el ticket se puede ver y guardar como PDF igual.',
+            'imprimir_comanda_al_enviar': 'Lo mismo para la comanda de la cocina.',
+        }
+        widgets = {
+            'nombre_del_bar': forms.TextInput(attrs={'class': 'form-control'}),
+            'direccion': forms.TextInput(attrs={'class': 'form-control'}),
+            'telefono': forms.TextInput(attrs={'class': 'form-control'}),
+            'pie_del_ticket': forms.TextInput(attrs={'class': 'form-control'}),
+            'ancho_del_papel': forms.Select(attrs={'class': 'form-select'}),
+            'imprimir_ticket_al_cobrar': forms.CheckboxInput(attrs={'class': 'form-check-input'}),
+            'imprimir_comanda_al_enviar': forms.CheckboxInput(attrs={'class': 'form-check-input'}),
+        }

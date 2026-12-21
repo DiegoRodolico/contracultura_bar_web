@@ -1,0 +1,41 @@
+{% extends "base_impresion.html" %}
+
+{% block titulo %}Ticket pedido #{{ pedido.id }}{% endblock %}
+
+{% block botones %}
+<a href="{% url 'ticket_pedido' pedido.id %}">Volver al pedido</a>
+<a href="{% url 'pedido' %}">Ir a pedidos</a>
+{% endblock %}
+
+{% block papel %}
+<div class="centrado">
+    <div class="grande">{{ configuracion.nombre_del_bar }}</div>
+    {% if configuracion.direccion %}<div>{{ configuracion.direccion }}</div>{% endif %}
+    {% if configuracion.telefono %}<div>Tel: {{ configuracion.telefono }}</div>{% endif %}
+</div>
+<div class="linea"></div>
+<div class="fila"><span>Pedido #{{ pedido.id }}</span><span>{{ pedido.fecha_creacion|date:"d/m/Y H:i" }}</span></div>
+<div>{% if pedido.mesa %}Mesa {{ pedido.mesa.numero }}{% else %}{{ pedido.get_tipo_display }}{% endif %}</div>
+{% if pedido.cliente %}<div>Cliente: {{ pedido.cliente.nombre }}</div>{% endif %}
+<div class="linea"></div>
+{% for detalle in detalles %}
+<div>{{ detalle.producto.nombre|default:"Producto borrado" }}</div>
+<div class="fila chico">
+    <span>{{ detalle.cantidad }} x ${{ detalle.precio_unitario|floatformat:"2g" }}</span>
+    <span class="monto">${{ detalle.subtotal|floatformat:"2g" }}</span>
+</div>
+{% empty %}
+<div class="centrado">Sin productos</div>
+{% endfor %}
+<div class="linea"></div>
+<div class="fila grande"><span>TOTAL</span><span class="monto">${{ pedido.total|default_if_none:0|floatformat:"2g" }}</span></div>
+{% if cobro %}
+<div class="fila"><span>Pagó con</span><span>{{ cobro.get_medio_de_pago_display }}</span></div>
+<div class="chico">{{ cobro.fecha_movimiento|date:"d/m/Y H:i" }}</div>
+{% elif pedido.abierto %}
+<div class="centrado">*** CUENTA - TODAVÍA SIN COBRAR ***</div>
+{% endif %}
+<div class="linea"></div>
+<div class="centrado chico">Comprobante no válido como factura</div>
+{% if configuracion.pie_del_ticket %}<div class="centrado">{{ configuracion.pie_del_ticket }}</div>{% endif %}
+{% endblock %}

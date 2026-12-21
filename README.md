@@ -9,6 +9,8 @@ Aplicación web hecha con Django para manejar un bar: pedidos, mesas, stock, cli
 | Dashboard | `/` | Pedidos abiertos, lo facturado hoy, mesas libres y ocupadas, alertas de stock y últimos pedidos |
 | Pedidos | `/iniciar_pedido`, `/pedido` | Abrir un pedido (mesa, barra o para llevar) con observaciones, cargar productos, pasarlo por Pendiente → Preparando → Listo, cobrarlo o cancelarlo |
 | Caja | `/caja` | Abrir la caja con el efectivo inicial, cobrar pedidos con su medio de pago (efectivo, débito, crédito, transferencia, QR), registrar ingresos y egresos, y cerrar con arqueo (efectivo esperado contra contado). Sin caja abierta no se puede cobrar |
+| Ticket y comanda | botones en cada pedido | Cuenta o ticket para imprimir (o ver y guardar como PDF) y comanda para la cocina con solo lo nuevo de cada vuelta y las observaciones |
+| Configuración | `/configuracion` | Datos del ticket (nombre, dirección, teléfono, pie), ancho del papel (58 u 80 mm) y si se imprime solo al cobrar y al mandar a la cocina |
 | Mesas | `/mesas` | Plano visual de las mesas con su estado (libre, ocupada o reservada) |
 | Reservas | `/reservas` | Reservas por mesa y horario. La mesa se marca reservada 1 hora antes y la reserva vence si no llegan en 30 minutos |
 | Stock crítico | `/stock_critico` | Productos por debajo del stock mínimo, los más urgentes primero |
@@ -104,6 +106,18 @@ py manage.py migrate
 ```
 
 En Linux, cambiá `py` por `python`. Si la instalación es anterior al `.env`, primero crealo como en la instalación (copiá `.env.example` a `.env` y poné una clave nueva): sin ese archivo el programa no arranca. La base de datos (`db.sqlite3`) no se toca con `git pull`, pero conviene copiarla antes de un `migrate`.
+
+### Cuando llegue la impresora de tickets
+
+1. Instalá la impresora en Windows con su driver y ponela como **impresora predeterminada**.
+2. En `/configuracion` elegí el ancho del papel y tildá *Imprimir el ticket automáticamente al cobrar* y, si querés, también la comanda.
+3. Para que imprima directo, sin el cuadro de diálogo de impresión, abrí el programa con un acceso directo de Chrome que tenga esto en *Destino*:
+
+```
+"C:\Program Files\Google\Chrome\Application\chrome.exe" --kiosk-printing http://127.0.0.1:8000/
+```
+
+Mientras no haya impresora, dejá esas opciones apagadas: el ticket y la comanda se pueden ver igual y, desde el botón Imprimir, guardar como PDF.
 
 ### Datos de prueba
 La base arranca vacía. Para cargar productos de ejemplo, con distintos niveles de stock:

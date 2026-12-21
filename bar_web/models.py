@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import models, transaction
-from django.db.models import Sum
+from django.db.models import F, Sum
 from django.utils import timezone
 
 
@@ -39,6 +39,34 @@ class CajaCerrada(ErrorDelBar):
 class CajaYaAbierta(ErrorDelBar):
     def __init__(self, caja):
         super().__init__(f'Ya hay una caja abierta (#{caja.id}): cerrala antes de abrir otra.')
+
+
+class NadaParaComandar(ErrorDelBar):
+    def __init__(self, pedido):
+        super().__init__(f'El pedido #{pedido.id} no tiene productos nuevos para mandar a la cocina.')
+
+
+class AnchoDelPapel(models.IntegerChoices):
+    ANGOSTO = 58, '58 mm'
+    COMUN = 80, '80 mm'
+
+
+class Configuracion(models.Model):
+    nombre_del_bar = models.CharField(max_length=100, default='Contracultura Bar')
+    direccion = models.CharField(max_length=200, blank=True)
+    telefono = models.CharField(max_length=50, blank=True)
+    pie_del_ticket = models.CharField(max_length=200, default='¡Gracias por venir!')
+    ancho_del_papel = models.PositiveSmallIntegerField(choices=AnchoDelPapel.choices, default=AnchoDelPapel.COMUN)
+    imprimir_ticket_al_cobrar = models.BooleanField(default=False)
+    imprimir_comanda_al_enviar = models.BooleanField(default=False)
+
+    def __str__(self):
+        return 'Configuración'
+
+    @classmethod
+    def actual(cls):
+        configuracion, _ = cls.objects.get_or_create(id=1)
+        return configuracion
 
 
 class EstadoCaja(models.TextChoices):
@@ -390,6 +418,28 @@ class Pedidos(models.Model):
         if self.cliente:
             self.cliente.sumar_puntos_por_pedido()
 
+    @property
+    def cobro(self):
+        return self.movimientoscaja_set.filter(tipo=TipoMovimientoCaja.VENTA).first()
+
+    @property
+    def unidades_sin_comandar(self):
+        return self.detallepedido_set.filter(cantidad__gt=F('cantidad_comandada')).aggregate(
+            unidades=Sum(F('cantidad') - F('cantidad_comandada'))
+        )['unidades'] or 0
+
+    @transaction.atomic
+    def enviar_comanda(self):
+        self.verificar_abierto()
+        lineas_nuevas = [
+            (detalle.producto, detalle.cantidad - detalle.cantidad_comandada)
+            for detalle in self.detallepedido_set.filter(cantidad__gt=F('cantidad_comandada')).select_related('producto')
+        ]
+        if not lineas_nuevas:
+            raise NadaParaComandar(self)
+        self.detallepedido_set.update(cantidad_comandada=F('cantidad'))
+        return lineas_nuevas
+
     @transaction.atomic
     def cobrar(self, medio_de_pago, usuario=None):
         caja = Cajas.caja_abierta()
@@ -465,6 +515,7 @@ class DetallePedido(models.Model):
     pedido = models.ForeignKey(Pedidos, models.CASCADE, blank=True, null=True)
     producto = models.ForeignKey(Productos, models.DO_NOTHING, blank=True, null=True)
     cantidad = models.IntegerField()
+    cantidad_comandada = models.IntegerField(default=0)
     precio_unitario = models.DecimalField(max_digits=10, decimal_places=2)
     subtotal = models.DecimalField(max_digits=10, decimal_places=2, blank=True, null=True)
     estado = models.CharField(max_length=20, choices=EstadoPedido.choices, default=EstadoPedido.PENDIENTE)
