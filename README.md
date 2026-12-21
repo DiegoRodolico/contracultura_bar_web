@@ -43,10 +43,15 @@ python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 
+cp .env.example .env
+python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
+
 python manage.py migrate
 python manage.py createsuperuser
 python manage.py runserver
 ```
+
+La clave que imprime el segundo comando va en `SECRET_KEY` dentro de `.env`. Ese archivo no se sube a git: guarda la clave secreta, `DEBUG` y `ALLOWED_HOSTS` (los dominios o IPs desde donde se entra, separados por coma). En un servidor real poné `DEBUG=False`.
 
 Después abrí http://127.0.0.1:8000/ en el navegador y entrá con el usuario que creaste. Todas las páginas piden usuario y contraseña. Para sumar usuarios, crealos desde `/admin` (sección Usuarios).
 
@@ -68,7 +73,6 @@ python manage.py test bar_web
 ## 📋 Estado y pendientes
 - Los modelos `Cajas` y `MovimientosCaja` están definidos pero todavía no tienen pantallas.
 - Todos los usuarios pueden hacer todo: todavía no hay roles (mozo, cajero, encargado).
-- `DEBUG = True` y la `SECRET_KEY` están en el código: sirven para desarrollo, no para producción.
 
 ---
 📄 Uso libre para aprendizaje y desarrollo personal.
