@@ -33,7 +33,42 @@ Se ordenan por diferencia con el mínimo, de mayor a menor (los más críticos p
 ## 🛠️ Tecnologías
 Python 3, Django 6, SQLite, pandas, Bootstrap 5 y Chart.js.
 
-## ⚙️ Instalación (Linux)
+## ⚙️ Instalación
+
+Hace falta Python 3.12 o más nuevo y git.
+
+### Windows
+
+1. Instalá Python desde https://www.python.org/downloads/ y en el instalador tildá **"Add python.exe to PATH"**.
+2. Instalá git desde https://git-scm.com/download/win.
+3. Abrí **PowerShell** en la carpeta donde quieras dejar el programa y corré:
+
+```powershell
+git clone https://github.com/DiegoRodolico/contracultura_bar_web.git
+cd contracultura_bar_web
+
+py -m venv venv
+venv\Scripts\activate
+pip install -r requirements.txt
+
+copy .env.example .env
+py -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
+
+py manage.py migrate
+py manage.py createsuperuser
+py manage.py runserver
+```
+
+Si al activar el venv PowerShell dice que *la ejecución de scripts está deshabilitada*, corré una sola vez `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` y volvé a probar. Para editar el `.env` alcanza con el Bloc de notas: `notepad .env`.
+
+Cada vez que quieras usar el programa, abrí PowerShell en la carpeta y corré:
+
+```powershell
+venv\Scripts\activate
+py manage.py runserver
+```
+
+### Linux
 
 ```bash
 git clone https://github.com/DiegoRodolico/contracultura_bar_web.git
@@ -51,9 +86,23 @@ python manage.py createsuperuser
 python manage.py runserver
 ```
 
-La clave que imprime el segundo comando va en `SECRET_KEY` dentro de `.env`. Ese archivo no se sube a git: guarda la clave secreta, `DEBUG` y `ALLOWED_HOSTS` (los dominios o IPs desde donde se entra, separados por coma). En un servidor real poné `DEBUG=False`.
+### Después de instalar
+
+La clave que imprime el comando `get_random_secret_key` va en `SECRET_KEY` dentro de `.env`. Ese archivo no se sube a git: guarda la clave secreta, `DEBUG` y `ALLOWED_HOSTS` (los dominios o IPs desde donde se entra, separados por coma). En un servidor real poné `DEBUG=False`.
 
 Después abrí http://127.0.0.1:8000/ en el navegador y entrá con el usuario que creaste. Todas las páginas piden usuario y contraseña. Para sumar usuarios, crealos desde `/admin` (sección Usuarios).
+
+### Actualizar una instalación que ya existe
+
+Con el venv activado, en la carpeta del programa:
+
+```powershell
+git pull
+pip install -r requirements.txt
+py manage.py migrate
+```
+
+En Linux, cambiá `py` por `python`. Si la instalación es anterior al `.env`, primero crealo como en la instalación (copiá `.env.example` a `.env` y poné una clave nueva): sin ese archivo el programa no arranca. La base de datos (`db.sqlite3`) no se toca con `git pull`, pero conviene copiarla antes de un `migrate`.
 
 ### Datos de prueba
 La base arranca vacía. Para cargar productos de ejemplo, con distintos niveles de stock:
