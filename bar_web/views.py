@@ -24,6 +24,7 @@ import json
 from .analytics import (
     obtener_dataframe_ventas, ventas_por_dia, top_productos,
     ventas_por_categoria, ventas_por_hora, ventas_por_tipo, resumen_general,
+    ganancia_por_producto, ventas_por_medio_de_pago, resumen_de_cajas,
 )
 
 
@@ -850,10 +851,15 @@ def analytics_view(request):
         contexto = {'sin_datos': True, 'dias': dias}
         return render(request, 'analytics.html', contexto)
 
+    productos_por_ganancia = ganancia_por_producto(df)
     contexto = {
         'sin_datos': False,
         'dias': dias,
         'resumen': resumen_general(df, dias),
+        'mas_ganancia': productos_por_ganancia[:10],
+        'menor_margen': sorted(productos_por_ganancia, key=lambda fila: fila['margen'])[:5],
+        'ventas_medio_de_pago_json': json.dumps(ventas_por_medio_de_pago(dias)),
+        'cajas': resumen_de_cajas(dias),
         'ventas_por_dia_json': json.dumps(ventas_por_dia(df)),
         'top_productos_json': json.dumps(top_productos(df)),
         'ventas_categoria_json': json.dumps(ventas_por_categoria(df)),

@@ -385,7 +385,7 @@ class Pedidos(models.Model):
         producto.descontar_stock(cantidad, pedido=self)
 
         detalle = self.detallepedido_set.filter(producto=producto).first() or DetallePedido(
-            pedido=self, producto=producto, cantidad=0, precio_unitario=producto.precio,
+            pedido=self, producto=producto, cantidad=0, precio_unitario=producto.precio, costo_unitario=producto.costo,
         )
         detalle.cantidad += cantidad
         detalle.calcular_subtotal()
@@ -517,6 +517,7 @@ class DetallePedido(models.Model):
     cantidad = models.IntegerField()
     cantidad_comandada = models.IntegerField(default=0)
     precio_unitario = models.DecimalField(max_digits=10, decimal_places=2)
+    costo_unitario = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     subtotal = models.DecimalField(max_digits=10, decimal_places=2, blank=True, null=True)
     estado = models.CharField(max_length=20, choices=EstadoPedido.choices, default=EstadoPedido.PENDIENTE)
 

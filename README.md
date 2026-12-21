@@ -18,7 +18,7 @@ Aplicación web hecha con Django para manejar un bar: pedidos, mesas, stock, cli
 | Historial de stock | `/historial_stock` | Cada venta, devolución, reposición, pérdida y ajuste, con filtros y totales |
 | Productos | `/producto`, `/categorias` | Alta, edición y activación de productos y categorías |
 | Clientes | `/cliente` | Alta, edición y ficha de cada cliente, con 1 punto por pedido entregado |
-| Analytics | `/analytics?dias=30` | Ventas por día, hora, categoría y tipo de pedido; productos más vendidos y ticket promedio |
+| Analytics | `/analytics?dias=30` | Facturación, ganancia (venta menos costo) y margen; ventas por día, hora, categoría y tipo de pedido; productos que más ganancia dejan y los de menor margen; cobros por medio de pago y faltantes o sobrantes de los cierres de caja |
 | Admin | `/admin/` | Panel de Django para cargar categorías, productos y mesas |
 
 ### Cómo se mueve el stock

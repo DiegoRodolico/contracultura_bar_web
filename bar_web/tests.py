@@ -7,7 +7,9 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from .analytics import obtener_dataframe_ventas
+from .analytics import (
+    ganancia_por_producto, obtener_dataframe_ventas, resumen_de_cajas, resumen_general, ventas_por_medio_de_pago,
+)
 from .models import (
     Cajas, CajaCerrada, CajaYaAbierta, MovimientosCaja, Categorias, Configuracion, NadaParaComandar, Clientes, DetallePedido, Mesas, MovimientosInventario, Pedidos, Productos, Reservas,
     EstadoInvalido, PedidoCerrado, ReservaNoActiva, StockInsuficiente,
@@ -249,6 +251,62 @@ class AnalyticsTests(TestConUsuario):
         df = obtener_dataframe_ventas(dias=3650)
         self.assertEqual(df.iloc[0]['hora'], 22)
         self.assertEqual(str(df.iloc[0]['dia']), '2026-12-18')
+
+
+class AnalyticsGananciaTests(BaseBarTest):
+    def setUp(self):
+        super().setUp()
+        self.fernet = Productos.objects.create(nombre='Fernet', precio=3000, costo=2700, stock=10)
+
+    def test_cada_venta_guarda_el_costo_del_momento(self):
+        self.agregar(2)
+        Productos.objects.filter(id=self.ipa.id).update(costo=900)
+        self.agregar(1)
+        self.assertEqual(DetallePedido.objects.get().costo_unitario, 400)
+
+    def test_ganancia_y_margen(self):
+        self.agregar(2)
+        self.agregar(1, self.fernet)
+        self.cobrar()
+
+        df = obtener_dataframe_ventas(dias=30)
+        resumen = resumen_general(df, 30)
+        self.assertEqual(resumen['facturacion_total'], 5000)
+        self.assertEqual(resumen['ganancia_total'], 5000 - 800 - 2700)
+        self.assertEqual(resumen['margen'], 30.0)
+
+        por_producto = ganancia_por_producto(df)
+        self.assertEqual([fila['producto'] for fila in por_producto], ['IPA', 'Fernet'])
+        self.assertEqual(por_producto[0]['ganancia'], 1200)
+        self.assertEqual(por_producto[0]['margen'], 60.0)
+        self.assertEqual(por_producto[1]['margen'], 10.0)
+
+    def test_ventas_por_medio_de_pago(self):
+        self.agregar(2)
+        self.cobrar('QR')
+        otro_pedido = Pedidos.objects.create(tipo='BARRA')
+        otro_pedido.agregar_producto(self.fernet, 1)
+        otro_pedido.cobrar('EFECTIVO')
+
+        self.assertEqual(ventas_por_medio_de_pago(30), {'labels': ['Efectivo', 'QR / Mercado Pago'], 'valores': [3000.0, 2000.0]})
+
+    def test_resumen_de_cajas_separa_faltantes_y_sobrantes(self):
+        self.caja.cerrar(800)
+        Cajas.abrir(1000, self.usuario).cerrar(1300)
+        Cajas.abrir(1000, self.usuario).cerrar(1000)
+
+        resumen = resumen_de_cajas(30)
+        self.assertEqual(resumen['cantidad'], 3)
+        self.assertEqual(resumen['faltantes'], -200)
+        self.assertEqual(resumen['sobrantes'], 300)
+
+    def test_la_pantalla_muestra_ganancia_y_menor_margen(self):
+        self.agregar(1, self.fernet)
+        self.cobrar()
+        respuesta = self.client.get(reverse('analytics'))
+        self.assertContains(respuesta, 'Ganancia')
+        self.assertContains(respuesta, 'Los de menor margen')
+        self.assertEqual(respuesta.context['menor_margen'][0]['producto'], 'Fernet')
 
 
 class EstadoPedidoTests(BaseBarTest):

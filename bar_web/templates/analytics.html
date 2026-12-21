@@ -22,26 +22,39 @@
     {% else %}
 
     <div class="row g-3 mb-4">
-        <div class="col-md-3">
-            <div class="card shadow-sm"><div class="card-body">
+        <div class="col-lg-2 col-md-4">
+            <div class="card shadow-sm h-100"><div class="card-body">
                 <div class="text-muted small">Pedidos</div>
-                <div class="display-6 fw-bold">{{ resumen.pedidos_totales }}</div>
+                <div class="fs-3 fw-bold">{{ resumen.pedidos_totales }}</div>
             </div></div>
         </div>
-        <div class="col-md-3">
-            <div class="card shadow-sm"><div class="card-body">
+        <div class="col-lg-2 col-md-4">
+            <div class="card shadow-sm h-100"><div class="card-body">
                 <div class="text-muted small">Facturación</div>
-                <div class="display-6 fw-bold text-success">${{ resumen.facturacion_total }}</div>
+                <div class="fs-3 fw-bold text-primary">${{ resumen.facturacion_total|floatformat:"0g" }}</div>
             </div></div>
         </div>
-        <div class="col-md-3">
-            <div class="card shadow-sm"><div class="card-body">
+        <div class="col-lg-2 col-md-4">
+            <div class="card shadow-sm h-100"><div class="card-body">
+                <div class="text-muted small">Ganancia</div>
+                <div class="fs-3 fw-bold text-success">${{ resumen.ganancia_total|floatformat:"0g" }}</div>
+                <div class="small text-muted">venta menos costo</div>
+            </div></div>
+        </div>
+        <div class="col-lg-2 col-md-4">
+            <div class="card shadow-sm h-100"><div class="card-body">
+                <div class="text-muted small">Margen</div>
+                <div class="fs-3 fw-bold">{{ resumen.margen }}%</div>
+            </div></div>
+        </div>
+        <div class="col-lg-2 col-md-4">
+            <div class="card shadow-sm h-100"><div class="card-body">
                 <div class="text-muted small">Ticket promedio</div>
-                <div class="display-6 fw-bold">${{ resumen.ticket_promedio }}</div>
+                <div class="fs-3 fw-bold">${{ resumen.ticket_promedio|floatformat:"0g" }}</div>
             </div></div>
         </div>
-        <div class="col-md-3">
-            <div class="card shadow-sm"><div class="card-body">
+        <div class="col-lg-2 col-md-4">
+            <div class="card shadow-sm h-100"><div class="card-body">
                 <div class="text-muted small">Producto estrella</div>
                 <div class="fs-5 fw-bold">{{ resumen.producto_estrella }}</div>
             </div></div>
@@ -51,7 +64,7 @@
     <div class="row g-3">
         <div class="col-md-8">
             <div class="card shadow-sm"><div class="card-body">
-                <strong>Facturación por día</strong>
+                <strong>Facturación y ganancia por día</strong>
                 <canvas id="chartDia" height="90"></canvas>
             </div></div>
         </div>
@@ -79,6 +92,101 @@
                 <canvas id="chartCategoria" height="80"></canvas>
             </div></div>
         </div>
+        <div class="col-lg-7">
+            <div class="card shadow-sm h-100"><div class="card-body">
+                <strong>Los productos que más ganancia dejan</strong>
+                <table class="table table-sm align-middle mt-2 mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Producto</th>
+                            <th class="text-end">Unidades</th>
+                            <th class="text-end">Facturación</th>
+                            <th class="text-end">Costo</th>
+                            <th class="text-end">Ganancia</th>
+                            <th class="text-end">Margen</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for fila in mas_ganancia %}
+                        <tr>
+                            <td>{{ fila.producto }}</td>
+                            <td class="text-end">{{ fila.unidades }}</td>
+                            <td class="text-end">${{ fila.facturacion|floatformat:"0g" }}</td>
+                            <td class="text-end text-muted">${{ fila.costo|floatformat:"0g" }}</td>
+                            <td class="text-end fw-bold text-success">${{ fila.ganancia|floatformat:"0g" }}</td>
+                            <td class="text-end">{{ fila.margen }}%</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div></div>
+        </div>
+        <div class="col-lg-5">
+            <div class="card shadow-sm h-100 border-warning"><div class="card-body">
+                <strong>Los de menor margen</strong>
+                <div class="small text-muted">Conviene revisar su precio o su costo.</div>
+                <table class="table table-sm align-middle mt-2 mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Producto</th>
+                            <th class="text-end">Ganancia</th>
+                            <th class="text-end">Margen</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for fila in menor_margen %}
+                        <tr>
+                            <td>{{ fila.producto }}</td>
+                            <td class="text-end">${{ fila.ganancia|floatformat:"0g" }}</td>
+                            <td class="text-end fw-bold {% if fila.margen < 30 %}text-danger{% endif %}">{{ fila.margen }}%</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div></div>
+        </div>
+        <div class="col-md-5">
+            <div class="card shadow-sm h-100"><div class="card-body">
+                <strong>Cobros por medio de pago</strong>
+                <div class="small text-muted">Solo los pedidos cobrados desde la caja.</div>
+                <canvas id="chartMedioDePago" height="160"></canvas>
+                <p id="sinCobros" class="text-muted text-center mt-3 d-none">Todavía no hay cobros registrados en la caja.</p>
+            </div></div>
+        </div>
+        <div class="col-md-7">
+            <div class="card shadow-sm h-100"><div class="card-body">
+                <strong>Cierres de caja</strong>
+                <div class="row text-center my-2">
+                    <div class="col">
+                        <div class="small text-muted">Cajas cerradas</div>
+                        <div class="fs-4 fw-bold">{{ cajas.cantidad }}</div>
+                    </div>
+                    <div class="col">
+                        <div class="small text-muted">Faltantes</div>
+                        <div class="fs-4 fw-bold text-danger">${{ cajas.faltantes|floatformat:"0g" }}</div>
+                    </div>
+                    <div class="col">
+                        <div class="small text-muted">Sobrantes</div>
+                        <div class="fs-4 fw-bold text-primary">${{ cajas.sobrantes|floatformat:"0g" }}</div>
+                    </div>
+                </div>
+                <table class="table table-sm mb-0">
+                    <tbody>
+                        {% for caja in cajas.ultimas %}
+                        <tr>
+                            <td><a href="{% url 'caja_detalle' caja.id %}">{{ caja }}</a></td>
+                            <td class="small text-muted">{{ caja.fecha_cierre|date:"d/m H:i" }}</td>
+                            <td class="text-end fw-bold {% if caja.diferencia_de_arqueo < 0 %}text-danger{% elif caja.diferencia_de_arqueo > 0 %}text-primary{% else %}text-success{% endif %}">
+                                ${{ caja.diferencia_de_arqueo|floatformat:"2g" }}
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr><td class="text-muted text-center">No se cerró ninguna caja en estos días.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div></div>
+        </div>
     </div>
     {% endif %}
 </div>
@@ -93,10 +201,14 @@ const topProductos = {{ top_productos_json|safe }};
 const cat = {{ ventas_categoria_json|safe }};
 const hora = {{ ventas_hora_json|safe }};
 const tipo = {{ ventas_tipo_json|safe }};
+const medioDePago = {{ ventas_medio_de_pago_json|safe }};
 
 new Chart(document.getElementById('chartDia'), {
     type: 'line',
-    data: { labels: dia.labels, datasets: [{ label: 'Facturación', data: dia.valores, borderColor: '#0d6efd', tension: 0.3 }] }
+    data: { labels: dia.labels, datasets: [
+        { label: 'Facturación', data: dia.valores, borderColor: '#0d6efd', tension: 0.3 },
+        { label: 'Ganancia', data: dia.ganancias, borderColor: '#198754', tension: 0.3 }
+    ] }
 });
 new Chart(document.getElementById('chartTipo'), {
     type: 'doughnut',
@@ -115,6 +227,15 @@ new Chart(document.getElementById('chartCategoria'), {
     type: 'bar',
     data: { labels: cat.labels, datasets: [{ label: 'Facturación', data: cat.valores, backgroundColor: '#198754' }] }
 });
+if (medioDePago.valores.length) {
+    new Chart(document.getElementById('chartMedioDePago'), {
+        type: 'doughnut',
+        data: { labels: medioDePago.labels, datasets: [{ data: medioDePago.valores, backgroundColor: ['#198754','#0d6efd','#6f42c1','#fd7e14','#20c997'] }] }
+    });
+} else {
+    document.getElementById('chartMedioDePago').classList.add('d-none');
+    document.getElementById('sinCobros').classList.remove('d-none');
+}
 </script>
 {% endif %}
 {% endblock %}
