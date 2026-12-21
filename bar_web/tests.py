@@ -2,7 +2,8 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from django.contrib.messages import get_messages
-from django.test import TestCase
+from django.contrib.auth.models import User
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -14,11 +15,18 @@ from .models import (
 from .views import productos_con_stock_bajo
 
 
-class BaseBarTest(TestCase):
+class TestConUsuario(TestCase):
     def setUp(self):
-        self.cat = Categorias.objects.create(nombre='Cervezas')
+        self.usuario = User.objects.create(username='mozo')
+        self.client.force_login(self.usuario)
+
+
+class BaseBarTest(TestConUsuario):
+    def setUp(self):
+        super().setUp()
+        self.categoria = Categorias.objects.create(nombre='Cervezas')
         self.ipa = Productos.objects.create(
-            nombre='IPA', categoria=self.cat, precio=1000, costo=400, stock=10, stock_minimo=5,
+            nombre='IPA', categoria=self.categoria, precio=1000, costo=400, stock=10, stock_minimo=5,
         )
         self.mesa = Mesas.objects.create(numero=1, estado='OCUPADA')
         self.pedido = Pedidos.objects.create(mesa=self.mesa, tipo='MESA', estado='PENDIENTE')
@@ -82,7 +90,7 @@ class AccionesSoloPorPostTests(BaseBarTest):
         self.assertTrue(Clientes.objects.filter(id=cliente.id).exists())
 
 
-class EliminarClienteTests(TestCase):
+class EliminarClienteTests(TestConUsuario):
     def test_cliente_con_pedidos_no_se_borra_ni_da_error(self):
         cliente = Clientes.objects.create(nombre='Ana')
         Pedidos.objects.create(cliente=cliente, tipo='BARRA')
@@ -195,7 +203,7 @@ class AgregarProductoTests(BaseBarTest):
         self.assertNotContains(resp, 'Discontinuada')
 
 
-class StockCriticoTests(TestCase):
+class StockCriticoTests(TestConUsuario):
     def test_los_mas_criticos_primero(self):
         Productos.objects.create(nombre='Poco', precio=1, costo=1, stock=9, stock_minimo=10)
         Productos.objects.create(nombre='Mucho', precio=1, costo=1, stock=0, stock_minimo=10)
@@ -220,7 +228,7 @@ class ReponerStockTests(BaseBarTest):
         self.assertEqual(resp.url, '/reponer?modo=todos')
 
 
-class AnalyticsTests(TestCase):
+class AnalyticsTests(TestConUsuario):
     def test_dias_invalido_no_da_500(self):
         for valor in ['abc', '', '-5', '99999']:
             resp = self.client.get(reverse('analytics'), {'dias': valor})
@@ -296,12 +304,13 @@ class EstadoPedidoTests(BaseBarTest):
         self.assertContains(lista, 'Entregar')
 
 
-class ProductoABMTests(TestCase):
+class ProductoABMTests(TestConUsuario):
     def setUp(self):
-        self.cat = Categorias.objects.create(nombre='Tragos', icono='🍸')
+        super().setUp()
+        self.categoria = Categorias.objects.create(nombre='Tragos', icono='🍸')
 
     def datos(self, **extra):
-        base = {'nombre': 'Negroni', 'categoria': self.cat.id, 'precio': '3000', 'costo': '1200',
+        base = {'nombre': 'Negroni', 'categoria': self.categoria.id, 'precio': '3000', 'costo': '1200',
                 'stock': '20', 'stock_minimo': '5', 'descripcion': '', 'activo': 'on'}
         base.update(extra)
         return base
@@ -310,7 +319,7 @@ class ProductoABMTests(TestCase):
         resp = self.client.post(reverse('producto_nuevo'), self.datos())
         self.assertRedirects(resp, reverse('producto'))
         p = Productos.objects.get(nombre='Negroni')
-        self.assertEqual((p.stock, p.stock_minimo, p.categoria), (20, 5, self.cat))
+        self.assertEqual((p.stock, p.stock_minimo, p.categoria), (20, 5, self.categoria))
 
     def test_nombre_repetido_sin_importar_mayusculas(self):
         Productos.objects.create(nombre='Negroni', precio=1, costo=1)
@@ -340,7 +349,7 @@ class ProductoABMTests(TestCase):
         self.assertRedirects(resp, reverse('producto'))
 
     def test_desactivar_y_reactivar(self):
-        p = Productos.objects.create(nombre='Negroni', categoria=self.cat, precio=1, costo=1, stock=3)
+        p = Productos.objects.create(nombre='Negroni', categoria=self.categoria, precio=1, costo=1, stock=3)
         url = reverse('producto_activar', args=[p.id])
         self.assertEqual(self.client.get(url).status_code, 405)
 
@@ -356,11 +365,11 @@ class ProductoABMTests(TestCase):
         self.assertTrue(p.activo)
 
     def test_categoria_precargada_desde_link(self):
-        resp = self.client.get(reverse('producto_nuevo') + f'?categoria={self.cat.id}')
-        self.assertContains(resp, f'<option value="{self.cat.id}" selected>')
+        resp = self.client.get(reverse('producto_nuevo') + f'?categoria={self.categoria.id}')
+        self.assertContains(resp, f'<option value="{self.categoria.id}" selected>')
 
 
-class CategoriaABMTests(TestCase):
+class CategoriaABMTests(TestConUsuario):
     def test_crear_editar_y_listar(self):
         self.client.post(reverse('categoria_nueva'), {'nombre': 'Vinos', 'icono': '🍷', 'descripcion': ''})
         cat = Categorias.objects.get(nombre='Vinos')
@@ -388,9 +397,10 @@ class CategoriaABMTests(TestCase):
         self.assertFalse(Categorias.objects.filter(id=cat.id).exists())
 
 
-class MetodosDelModeloTests(TestCase):
+class MetodosDelModeloTests(TestConUsuario):
 
     def setUp(self):
+        super().setUp()
         self.producto = Productos.objects.create(nombre='IPA', precio=1000, costo=400, stock=5)
         self.mesa = Mesas.objects.create(numero=7, estado='OCUPADA')
         self.pedido = Pedidos.objects.create(mesa=self.mesa)
@@ -494,8 +504,9 @@ class HistorialStockTests(BaseBarTest):
         self.assertEqual(resp.status_code, 200)
 
 
-class ReservasTests(TestCase):
+class ReservasTests(TestConUsuario):
     def setUp(self):
+        super().setUp()
         self.mesa = Mesas.objects.create(numero=3, capacidad=4)
         self.ahora = timezone.now()
 
@@ -680,3 +691,40 @@ class PuntosClientesTests(BaseBarTest):
     def test_ticket_avisa_cuantos_puntos_suma(self):
         self.agregar(2)
         self.assertContains(self.client.get(reverse('ticket_pedido', args=[self.pedido.id])), 'suma puntos al entregarse')
+
+
+@override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
+class LoginTests(TestCase):
+    def setUp(self):
+        User.objects.create_user(username='mozo', password='clave-de-prueba')
+
+    def test_sin_login_redirige_al_login(self):
+        for url in ['/', reverse('pedido'), reverse('producto'), reverse('historial_stock'), reverse('reservas')]:
+            resp = self.client.get(url)
+            self.assertRedirects(resp, f"{reverse('login')}?next={url}", fetch_redirect_response=False)
+
+    def test_sin_login_no_se_puede_modificar_nada(self):
+        pedido = Pedidos.objects.create(tipo='BARRA')
+        self.client.post(reverse('cancelar_pedido', args=[pedido.id]))
+        pedido.refresh_from_db()
+        self.assertEqual(pedido.estado, 'PENDIENTE')
+
+    def test_login_correcto_vuelve_a_la_pagina_pedida(self):
+        resp = self.client.post(reverse('login'), {
+            'username': 'mozo', 'password': 'clave-de-prueba', 'next': reverse('pedido'),
+        })
+        self.assertRedirects(resp, reverse('pedido'))
+
+    def test_login_incorrecto(self):
+        resp = self.client.post(reverse('login'), {'username': 'mozo', 'password': 'otra'})
+        self.assertContains(resp, 'Usuario o contraseña incorrectos')
+
+    def test_salir(self):
+        self.client.login(username='mozo', password='clave-de-prueba')
+        self.assertContains(self.client.get('/'), 'mozo')
+        resp = self.client.post(reverse('logout'))
+        self.assertRedirects(resp, reverse('login'))
+        self.assertEqual(self.client.get('/').status_code, 302)
+
+    def test_la_pagina_de_login_carga_sin_estar_logueado(self):
+        self.assertEqual(self.client.get(reverse('login')).status_code, 200)

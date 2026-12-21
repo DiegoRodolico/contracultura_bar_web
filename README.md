@@ -7,12 +7,14 @@ Aplicación web hecha con Django para manejar un bar: pedidos, mesas, stock, cli
 | Sección | URL | Qué hace |
 |---|---|---|
 | Dashboard | `/` | Pedidos abiertos, lo facturado hoy, mesas libres y ocupadas, alertas de stock y últimos pedidos |
-| Pedidos | `/iniciar_pedido`, `/pedido` | Abrir un pedido (mesa, barra o para llevar), cargar productos, cerrarlo o cancelarlo. Pedidos activos e historial |
+| Pedidos | `/iniciar_pedido`, `/pedido` | Abrir un pedido (mesa, barra o para llevar) con observaciones, cargar productos, pasarlo por Pendiente → Preparando → Listo, entregarlo o cancelarlo |
 | Mesas | `/mesas` | Plano visual de las mesas con su estado (libre, ocupada o reservada) |
+| Reservas | `/reservas` | Reservas por mesa y horario. La mesa se marca reservada 1 hora antes y la reserva vence si no llegan en 30 minutos |
 | Stock crítico | `/stock_critico` | Productos por debajo del stock mínimo, los más urgentes primero |
 | Reponer | `/reponer` | Buscar productos, sumar stock y ajustar el mínimo |
-| Carta | `/producto` | Productos agrupados por categoría |
-| Clientes | `/cliente` | Alta, edición y baja de clientes |
+| Historial de stock | `/historial_stock` | Cada venta, devolución, reposición, pérdida y ajuste, con filtros y totales |
+| Productos | `/producto`, `/categorias` | Alta, edición y activación de productos y categorías |
+| Clientes | `/cliente` | Alta, edición y ficha de cada cliente, con 1 punto por pedido entregado |
 | Analytics | `/analytics?dias=30` | Ventas por día, hora, categoría y tipo de pedido; productos más vendidos y ticket promedio |
 | Admin | `/admin/` | Panel de Django para cargar categorías, productos y mesas |
 
@@ -42,11 +44,11 @@ source venv/bin/activate
 pip install -r requirements.txt
 
 python manage.py migrate
-python manage.py createsuperuser   # opcional, para entrar a /admin
+python manage.py createsuperuser
 python manage.py runserver
 ```
 
-Después abrí http://127.0.0.1:8000/ en el navegador.
+Después abrí http://127.0.0.1:8000/ en el navegador y entrá con el usuario que creaste. Todas las páginas piden usuario y contraseña. Para sumar usuarios, crealos desde `/admin` (sección Usuarios).
 
 ### Datos de prueba
 La base arranca vacía. Para cargar productos de ejemplo, con distintos niveles de stock:
@@ -64,8 +66,8 @@ python manage.py test bar_web
 ```
 
 ## 📋 Estado y pendientes
-- Los modelos `Cajas`, `MovimientosCaja` y `MovimientosInventario` están definidos pero todavía no tienen pantallas.
-- No hay login: cualquiera con acceso a la URL puede usar el sistema. Está pensado para uso local.
+- Los modelos `Cajas` y `MovimientosCaja` están definidos pero todavía no tienen pantallas.
+- Todos los usuarios pueden hacer todo: todavía no hay roles (mozo, cajero, encargado).
 - `DEBUG = True` y la `SECRET_KEY` están en el código: sirven para desarrollo, no para producción.
 
 ---

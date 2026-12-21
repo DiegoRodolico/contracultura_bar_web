@@ -1,0 +1,55 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Ingresar - Contracultura Bar</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body {
+            background: #1e1e2f;
+            min-height: 100vh;
+        }
+        .logo-login {
+            width: 220px;
+            filter: invert(1) sepia(1) saturate(5) hue-rotate(200deg);
+        }
+    </style>
+</head>
+<body class="d-flex align-items-center justify-content-center">
+
+<div style="width: 100%; max-width: 380px;" class="px-3">
+    <div class="text-center mb-4">
+        <img src="{% static 'assets/logo.png' %}" alt="Contracultura Bar" class="logo-login">
+    </div>
+
+    <div class="card border-0 shadow" style="border-radius: 12px;">
+        <div class="card-body p-4">
+            <h5 class="mb-3">Ingresar</h5>
+
+            {% if form.errors %}
+                <div class="alert alert-danger py-2 small">Usuario o contraseña incorrectos.</div>
+            {% endif %}
+
+            <form method="post" novalidate>
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{{ next }}">
+                <div class="mb-3">
+                    <label for="id_username" class="form-label">Usuario</label>
+                    <input type="text" name="username" id="id_username" class="form-control"
+                           value="{{ form.username.value|default_if_none:'' }}" autofocus autocomplete="username" required>
+                </div>
+                <div class="mb-3">
+                    <label for="id_password" class="form-label">Contraseña</label>
+                    <input type="password" name="password" id="id_password" class="form-control"
+                           autocomplete="current-password" required>
+                </div>
+                <button type="submit" class="btn btn-primary w-100">Entrar</button>
+            </form>
+        </div>
+    </div>
+</div>
+
+</body>
+</html>
