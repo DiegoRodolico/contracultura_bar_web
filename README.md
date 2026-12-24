@@ -7,15 +7,16 @@ Aplicación web hecha con Django para manejar un bar: pedidos, mesas, stock, cli
 | Sección | URL | Qué hace |
 |---|---|---|
 | Dashboard | `/` | Pedidos abiertos, lo facturado hoy, mesas libres y ocupadas, alertas de stock y últimos pedidos |
-| Pedidos | `/iniciar_pedido`, `/pedido` | Abrir un pedido (mesa, barra o para llevar) con observaciones, cargar productos, pasarlo por Pendiente → Preparando → Listo, cobrarlo o cancelarlo |
+| Pedidos | `/iniciar_pedido`, `/pedido` | Abrir un pedido (mesa, barra o para llevar) con observaciones, cargar productos con botones por categoría (con precio, stock y promo vigente), pasarlo por Pendiente → Preparando → Listo, cobrarlo o cancelarlo |
 | Caja | `/caja` | Abrir la caja con el efectivo inicial, cobrar pedidos con su medio de pago (efectivo, débito, crédito, transferencia, QR), registrar ingresos y egresos, y cerrar con arqueo (efectivo esperado contra contado). Sin caja abierta no se puede cobrar |
-| Promociones | `/promociones` | Happy hour a precio fijo y 2x1 del mismo producto, por categoría o producto, con días y horario propios (también pasada la medianoche). Se aplican solas según la hora en que se carga el producto, y el descuento sale en el pedido y en el ticket |
+| Promociones | `/promociones` | Happy hour a precio fijo y 2x1 del mismo producto, por categoría o producto, con días y horario propios (también pasada la medianoche). Se aplican solas según la hora en que se carga el producto (la madrugada cuenta para la noche en que arrancó la promo), y el descuento sale en el pedido y en el ticket |
 | Ticket y comanda | botones en cada pedido | Cuenta o ticket para imprimir (o ver y guardar como PDF) y comanda para la cocina con solo lo nuevo de cada vuelta y las observaciones |
 | Configuración | `/configuracion` | Datos del ticket (nombre, dirección, teléfono, pie), ancho del papel (58 u 80 mm) y si se imprime solo al cobrar y al mandar a la cocina |
-| Mesas | `/mesas` | Plano visual de las mesas con su estado (libre, ocupada o reservada) |
+| Backups | `/backups` | Copia de la base que se hace sola el primer uso de cada día y al cerrar la caja. Se guardan las últimas 60 y también se puede hacer una a mano |
+| Mesas | `/mesas` | Plano visual de las mesas con su estado. Al tocar una ocupada se abre su pedido; una libre, un pedido nuevo en esa mesa; una reservada, las reservas |
 | Reservas | `/reservas` | Reservas por mesa y horario. La mesa se marca reservada 1 hora antes y la reserva vence si no llegan en 30 minutos |
 | Stock crítico | `/stock_critico` | Productos por debajo del stock mínimo, los más urgentes primero |
-| Reponer | `/reponer` | Buscar productos, sumar stock y ajustar el mínimo |
+| Reponer | `/reponer` | Buscar productos, ordenar tocando el título de cada columna, sumar stock y ajustar el mínimo |
 | Historial de stock | `/historial_stock` | Cada venta, devolución, reposición, pérdida y ajuste, con filtros y totales |
 | Productos | `/producto`, `/categorias` | Alta, edición y activación de productos y categorías |
 | Clientes | `/cliente` | Alta, edición y ficha de cada cliente, con 1 punto por pedido entregado |
@@ -35,7 +36,7 @@ Aplicación web hecha con Django para manejar un bar: pedidos, mesas, stock, cli
 Se ordenan por diferencia con el mínimo, de mayor a menor (los más críticos primero), y a igual diferencia por nombre.
 
 ## 🛠️ Tecnologías
-Python 3, Django 6, SQLite, pandas, Bootstrap 5 y Chart.js.
+Python 3, Django 6, SQLite, pandas, Bootstrap 5.3.0 y Chart.js 4.6.4. Los archivos de Bootstrap y Chart.js están en `static/vendor`, así que la app funciona sin internet.
 
 ## ⚙️ Instalación
 
@@ -108,6 +109,23 @@ py manage.py migrate
 
 En Linux, cambiá `py` por `python`. Si la instalación es anterior al `.env`, primero crealo como en la instalación (copiá `.env.example` a `.env` y poné una clave nueva): sin ese archivo el programa no arranca. La base de datos (`db.sqlite3`) no se toca con `git pull`, pero conviene copiarla antes de un `migrate`.
 
+### Backups
+
+Se guardan solos en la carpeta `backups`, que no se sube a git. Para tener además una copia fuera de la máquina, poné en `.env` una carpeta de un pendrive o de la nube (OneDrive, Google Drive) y reiniciá el programa:
+
+```
+CARPETA_EXTRA_DE_BACKUPS=E:/backups-bar
+```
+
+En las dos carpetas quedan los últimos 60 y los más viejos se borran solos. Si no se puede hacer una copia, el programa avisa en pantalla.
+
+Para volver a un backup:
+
+1. Cerrá el programa.
+2. Cambiale el nombre a `db.sqlite3` (por ejemplo, `db-anterior.sqlite3`), por si lo necesitás.
+3. Copiá el backup elegido de `backups` a la carpeta del programa y ponele `db.sqlite3`.
+4. Corré `py manage.py migrate` y abrí el programa.
+
 ### Cuando llegue la impresora de tickets
 
 1. Instalá la impresora en Windows con su driver y ponela como **impresora predeterminada**.
@@ -126,6 +144,8 @@ La base arranca vacía. Para cargar productos de ejemplo, con distintos niveles 
 ```bash
 python manage.py seed_stock          # agregá --reset para borrar y volver a cargar
 ```
+
+No lo corras en la base del bar: si ya hay productos con esos nombres, les pisa el precio, el costo y el stock. `--reset` no borra productos con ventas o movimientos, ni categorías que tengan otros productos.
 
 También se pueden cargar categorías, productos y mesas a mano desde `/admin`.
 

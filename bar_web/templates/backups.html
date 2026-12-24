@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+
+{% block title %}Backups - Contracultura Bar{% endblock %}
+
+{% block header %}Backups{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <div>
+        <h4 class="mb-0">💾 Backups</h4>
+        <div class="small text-muted">Se hace uno solo el primer uso de cada día y otro al cerrar la caja. Se guardan los últimos {{ cantidad_maxima }}.</div>
+    </div>
+    <form method="post" action="{% url 'backup_crear' %}">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-primary">Hacer un backup ahora</button>
+    </form>
+</div>
+
+<div class="card card-body mb-3">
+    <div><strong>Carpeta:</strong> <code>{{ carpeta }}</code></div>
+    {% if carpeta_extra %}
+    <div class="mt-1"><strong>Segunda copia:</strong> <code>{{ carpeta_extra }}</code></div>
+    {% else %}
+    <div class="alert alert-warning mt-3 mb-0">
+        Los backups están solo en esta máquina: si se rompe el disco, se pierden también.
+        Para tener una segunda copia, poné en el archivo <code>.env</code> la carpeta de un pendrive o de la nube en
+        <code>CARPETA_EXTRA_DE_BACKUPS</code> y reiniciá el programa.
+    </div>
+    {% endif %}
+</div>
+
+<div class="card">
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th>Fecha</th>
+                    <th>Archivo</th>
+                    <th class="text-end">Tamaño</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for backup in backups %}
+                <tr>
+                    <td class="fw-semibold">{{ backup.fecha|date:"d/m/Y H:i" }}</td>
+                    <td class="small text-muted">{{ backup.nombre }}</td>
+                    <td class="text-end">{{ backup.tamano|filesizeformat }}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="3" class="text-center text-muted py-4">Todavía no hay backups.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

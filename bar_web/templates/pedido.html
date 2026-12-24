@@ -49,7 +49,7 @@
                 <div class="col-md-5">
                     <label class="form-label small text-muted mb-1">Buscar</label>
                     <input type="text" name="q" value="{{ q }}" class="form-control"
-                           placeholder="ID de pedido, nombre de cliente o número de mesa">
+                           placeholder="Número de pedido, nombre de cliente o número de mesa">
                 </div>
                 <div class="col-md-4">
                     <label class="form-label small text-muted mb-1">Estado</label>
@@ -129,7 +129,7 @@
                                     <span class="badge bg-primary">Pendiente</span>
                                 {% endif %}
                             </td>
-                            <td class="text-end fw-bold">${{ p.total|default_if_none:"0" }}</td>
+                            <td class="text-end fw-bold">${{ p.total|default_if_none:0|floatformat:"2g" }}</td>
                             <td class="small text-muted">{{ p.fecha_creacion|date:"d/m H:i" }}</td>
                             <td class="text-end">
                                 <a href="{% url 'ticket_pedido' p.id %}" class="btn btn-sm btn-outline-primary">
@@ -171,7 +171,7 @@
         <ul class="pagination pagination-sm mb-0">
             {% if page_obj.has_previous %}
                 <li class="page-item">
-                    <a class="page-link" href="?vista=historial&page={{ page_obj.previous_page_number }}{% if q %}&q={{ q }}{% endif %}{% if estado %}&estado={{ estado }}{% endif %}">
+                    <a class="page-link" href="?vista=historial&page={{ page_obj.previous_page_number }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if estado %}&estado={{ estado }}{% endif %}">
                         &laquo; Anterior
                     </a>
                 </li>
@@ -185,7 +185,7 @@
 
             {% if page_obj.has_next %}
                 <li class="page-item">
-                    <a class="page-link" href="?vista=historial&page={{ page_obj.next_page_number }}{% if q %}&q={{ q }}{% endif %}{% if estado %}&estado={{ estado }}{% endif %}">
+                    <a class="page-link" href="?vista=historial&page={{ page_obj.next_page_number }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if estado %}&estado={{ estado }}{% endif %}">
                         Siguiente &raquo;
                     </a>
                 </li>

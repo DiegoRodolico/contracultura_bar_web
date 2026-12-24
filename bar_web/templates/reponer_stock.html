@@ -8,7 +8,7 @@
 <div class="container-fluid">
 
     <div class="mb-3">
-        <a href="{% url 'stock_critico' %}" class="btn btn-outline-secondary btn-sm">
+        <a href="{{ url_de_vuelta }}" class="btn btn-outline-secondary btn-sm">
             &larr; Volver al listado
         </a>
     </div>
@@ -49,11 +49,11 @@
                             </tr>
                             <tr>
                                 <th class="text-muted">Precio</th>
-                                <td>${{ producto.precio }}</td>
+                                <td>${{ producto.precio|floatformat:"2g" }}</td>
                             </tr>
                             <tr>
                                 <th class="text-muted">Costo</th>
-                                <td>${{ producto.costo }}</td>
+                                <td>${{ producto.costo|floatformat:"2g" }}</td>
                             </tr>
                             {% if not producto.activo %}
                             <tr>
@@ -76,9 +76,7 @@
                 <div class="card-body">
                     <form method="post" novalidate>
                         {% csrf_token %}
-                        {% if next_url %}
-                            <input type="hidden" name="next" value="{{ next_url }}">
-                        {% endif %}
+                        <input type="hidden" name="next" value="{{ url_de_vuelta }}">
 
                         {% if form.non_field_errors %}
                             <div class="alert alert-danger">
@@ -133,7 +131,7 @@
                             <button type="submit" class="btn btn-primary">
                                 Confirmar reposición
                             </button>
-                            <a href="{% url 'stock_critico' %}" class="btn btn-outline-secondary">
+                            <a href="{{ url_de_vuelta }}" class="btn btn-outline-secondary">
                                 Cancelar
                             </a>
                         </div>

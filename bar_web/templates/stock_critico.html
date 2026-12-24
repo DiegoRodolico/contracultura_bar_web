@@ -7,11 +7,11 @@
 {% block content %}
 <div class="container-fluid">
 
-    <div class="d-flex justify-content-between align-items-center mb-3">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
         <div>
             <h4 class="mb-0">Productos con stock bajo</h4>
             <small class="text-muted">
-                {{ total_productos }} producto{{ total_productos|pluralize:"s" }} por debajo del mínimo
+                {{ total_productos }} producto{{ total_productos|pluralize:"s" }} en el mínimo o por debajo
             </small>
         </div>
         <a href="/" class="btn btn-outline-secondary btn-sm">&larr; Volver al dashboard</a>
@@ -63,15 +63,15 @@
                             <td class="text-end text-muted">{{ p.stock_minimo|default_if_none:"0" }}</td>
                             <td class="text-end">
                                 <span class="badge bg-{{ p.nivel_color }}">
-                                    -{{ p.diferencia }}
+                                    {% if p.diferencia %}-{% endif %}{{ p.diferencia }}
                                 </span>
                             </td>
-                            <td class="text-end text-muted">${{ p.costo }}</td>
-                            <td class="text-end">${{ p.precio }}</td>
+                            <td class="text-end text-muted">${{ p.costo|floatformat:"2g" }}</td>
+                            <td class="text-end">${{ p.precio|floatformat:"2g" }}</td>
                             <td class="text-end">
                                 {% if p.margen %}
                                     <span class="{% if p.margen > 0 %}text-success{% else %}text-danger{% endif %}">
-                                        ${{ p.margen }}
+                                        ${{ p.margen|floatformat:"2g" }}
                                     </span>
                                 {% else %}
                                     <span class="text-muted">—</span>
@@ -101,7 +101,7 @@
         &nbsp;
         <span class="badge bg-warning text-dark">Crítico</span> stock &le; 50% del mínimo
         &nbsp;
-        <span class="badge bg-info">Bajo</span> por debajo del mínimo pero por encima del 50%
+        <span class="badge bg-info">Bajo</span> entre el 50% del mínimo y el mínimo
     </div>
 
     {% else %}

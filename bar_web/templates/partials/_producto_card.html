@@ -1,8 +1,8 @@
-<div class="col-12 col-sm-6 col-lg-4">
+<div class="col-12 col-md-6 col-xl-4">
     <div class="card producto-card p-3 {% if not p.activo %}opacity-75{% endif %}">
         <div class="d-flex justify-content-between align-items-start">
             <h6 class="mb-1">{{ p.nombre }}</h6>
-            <span class="precio-tag">${{ p.precio }}</span>
+            <span class="precio-tag">${{ p.precio|floatformat:"2g" }}</span>
         </div>
         {% if p.descripcion %}
             <p class="text-muted small mb-2">{{ p.descripcion }}</p>
@@ -12,24 +12,29 @@
                 Stock: {{ p.stock|default_if_none:0 }}
                 {% if p.stock <= p.stock_minimo %}⚠️{% endif %}
             </span>
-            <span class="text-muted small">Costo: ${{ p.costo }}</span>
+            <span class="text-muted small">Costo: ${{ p.costo|floatformat:"2g" }}</span>
         </div>
-        <div class="d-flex gap-2 mt-2 pt-2 border-top">
-            <a href="{% url 'producto_editar' p.id %}" class="btn btn-sm btn-outline-secondary">Editar</a>
+        <div class="d-flex flex-wrap gap-2 mt-2 pt-2 border-top">
+            <a href="{% url 'producto_editar' p.id %}" class="btn btn-sm btn-outline-secondary flex-fill">Editar</a>
             {% if p.activo %}
-            <a href="{% url 'reponer_stock' p.id %}?next={{ request.get_full_path|urlencode }}" class="btn btn-sm btn-outline-primary">Reponer</a>
-            <a href="{% url 'ajustar_stock' p.id %}" class="btn btn-sm btn-outline-warning" title="Pérdida o conteo físico">Ajustar</a>
+            <a href="{% url 'reponer_stock' p.id %}?next={{ request.get_full_path|urlencode }}" class="btn btn-sm btn-outline-primary flex-fill">Reponer</a>
+            <a href="{% url 'ajustar_stock' p.id %}" class="btn btn-sm btn-outline-warning flex-fill" title="Pérdida o conteo físico">Ajustar</a>
             {% endif %}
-            <a href="{% url 'historial_stock' %}?producto={{ p.id }}" class="btn btn-sm btn-outline-dark" title="Historial de stock">📜</a>
-            <form method="post" action="{% url 'producto_activar' p.id %}" class="ms-auto"
+        </div>
+        <div class="d-flex justify-content-between align-items-center mt-2">
+            <a href="{% url 'historial_stock' %}?producto={{ p.id }}" class="small text-muted text-decoration-none">📜 Historial</a>
+            <form method="post" action="{% url 'producto_activar' p.id %}" class="m-0"
                   {% if p.activo %}onsubmit="return confirm('¿Sacar {{ p.nombre|escapejs }} de la carta?');"{% endif %}>
                 {% csrf_token %}
                 <input type="hidden" name="next" value="{{ request.get_full_path }}">
-                {% if p.activo %}
-                <button type="submit" class="btn btn-sm btn-outline-danger">Desactivar</button>
-                {% else %}
-                <button type="submit" class="btn btn-sm btn-success">Reactivar</button>
-                {% endif %}
+                <button type="submit" class="boton-encendido {% if p.activo %}boton-apagar{% else %}boton-prender{% endif %}"
+                        title="{% if p.activo %}Desactivar: sacar de la carta{% else %}Reactivar: volver a la carta{% endif %}"
+                        aria-label="{% if p.activo %}Desactivar{% else %}Reactivar{% endif %} {{ p.nombre }}">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M7.5 1v7h1V1z"/>
+                        <path d="M3 8.812a5 5 0 0 1 2.578-4.375l-.485-.874A6 6 0 1 0 11 3.616l-.501.865A5 5 0 1 1 3 8.812"/>
+                    </svg>
+                </button>
             </form>
         </div>
     </div>

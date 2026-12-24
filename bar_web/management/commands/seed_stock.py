@@ -46,14 +46,18 @@ class Command(BaseCommand):
         parser.add_argument(
             '--reset',
             action='store_true',
-            help='Borra los productos y categorías previos antes de cargar',
+            help='Borra antes los productos de prueba sin ventas ni movimientos y las categorías que queden vacías',
         )
 
     @transaction.atomic
     def handle(self, *args, **options):
         if options['reset']:
-            borrados_prod = Productos.objects.filter(nombre__in=[p[0] for p in PRODUCTOS]).delete()
-            borrados_cat = Categorias.objects.filter(nombre__in=[c[0] for c in CATEGORIAS]).delete()
+            borrados_prod = Productos.objects.filter(
+                nombre__in=[p[0] for p in PRODUCTOS], detallepedido__isnull=True, movimientosinventario__isnull=True,
+            ).delete()
+            borrados_cat = Categorias.objects.filter(
+                nombre__in=[c[0] for c in CATEGORIAS], productos__isnull=True,
+            ).delete()
             self.stdout.write(self.style.WARNING(
                 f'Reset: {borrados_prod[0]} productos y {borrados_cat[0]} categorías borradas.'
             ))

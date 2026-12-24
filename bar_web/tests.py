@@ -1,16 +1,22 @@
+import sqlite3
 from datetime import datetime, time, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from django.contrib.messages import get_messages
 from django.contrib.auth.models import User
-from django.test import TestCase, override_settings
+from django.db.models import ProtectedError
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
 from .analytics import (
-    ganancia_por_producto, obtener_dataframe_ventas, resumen_de_cajas, resumen_general, ventas_por_medio_de_pago,
+    ganancia_por_producto, obtener_dataframe_ventas, resumen_de_cajas, resumen_general, ventas_por_dia,
+    ventas_por_medio_de_pago,
 )
+from .backups import Backup, CarpetaDeBackups
 from .models import (
     Cajas, CajaCerrada, CajaYaAbierta, MovimientosCaja, Categorias, Configuracion, NadaParaComandar, Promocion, Clientes, DetallePedido, Mesas, MovimientosInventario, Pedidos, Productos, Reservas,
     EstadoInvalido, PedidoCerrado, ReservaNoActiva, StockInsuficiente,
@@ -342,6 +348,7 @@ class EstadoPedidoTests(BaseBarTest):
         self.assertEqual(self.stock(), 8)
 
     def test_pedido_cerrado_no_cambia(self):
+        self.agregar(1)
         self.cobrar()
         self.cambiar('PREPARANDO')
         self.assertEqual(self.estado(), 'ENTREGADO')
@@ -675,6 +682,7 @@ class ObservacionesPedidoTests(BaseBarTest):
         self.assertContains(self.client.get(reverse('pedido')), 'title="Sin cebolla"')
 
     def test_pedido_cerrado_no_se_edita(self):
+        self.agregar(1)
         self.cobrar()
         self.client.post(reverse('pedido_observaciones', args=[self.pedido.id]), {'observaciones': 'x'})
         self.pedido.refresh_from_db()
@@ -1090,10 +1098,177 @@ class PromocionesTests(BaseBarTest):
         self.assertFalse(self.dos_por_uno.activa)
 
         self.agregar_a_las(VIERNES_19_HS, 1)
+        self.cobrar()
         self.client.post(reverse('promocion_eliminar', args=[self.happy_hour.id]))
         detalle = DetallePedido.objects.get()
         self.assertIsNone(detalle.promocion)
         self.assertEqual(detalle.subtotal, 600)
+
+
+class ErroresCorregidosTests(BaseBarTest):
+    def crear_promocion(self, **extra):
+        datos = {
+            'nombre': 'Happy hour', 'tipo': 'PRECIO_FIJO', 'precio_fijo': 600,
+            'dias': '0,1,2,3,4,5,6', 'hora_desde': time(0), 'hora_hasta': time(0),
+        }
+        promocion = Promocion.objects.create(**{**datos, **extra})
+        promocion.categorias.add(self.categoria)
+        return promocion
+
+    def test_cancelar_devuelve_todo_el_stock_con_el_mismo_producto_en_dos_lineas(self):
+        self.agregar(2)
+        self.crear_promocion()
+        self.agregar(3)
+        self.assertEqual(self.pedido.detallepedido_set.count(), 2)
+        self.client.post(reverse('cancelar_pedido', args=[self.pedido.id]))
+        self.assertEqual(self.stock(), 10)
+
+    def test_doble_click_en_cobrar_registra_una_sola_venta(self):
+        self.agregar(1)
+        primer_click = Pedidos.objects.get(id=self.pedido.id)
+        segundo_click = Pedidos.objects.get(id=self.pedido.id)
+        primer_click.cobrar('EFECTIVO')
+        with self.assertRaises(PedidoCerrado):
+            segundo_click.cobrar('EFECTIVO')
+        self.assertEqual(MovimientosCaja.objects.count(), 1)
+
+    def test_doble_click_en_quitar_devuelve_el_stock_una_sola_vez(self):
+        self.agregar(4)
+        primer_click = DetallePedido.objects.get()
+        segundo_click = DetallePedido.objects.get()
+        primer_click.quitar()
+        with self.assertRaises(DetallePedido.DoesNotExist):
+            segundo_click.quitar()
+        self.assertEqual(self.stock(), 10)
+
+    def test_dos_ventas_al_mismo_tiempo_descuentan_las_dos(self):
+        primera_copia = Productos.objects.get(id=self.ipa.id)
+        segunda_copia = Productos.objects.get(id=self.ipa.id)
+        primera_copia.descontar_stock(3)
+        segunda_copia.descontar_stock(4)
+        self.assertEqual(self.stock(), 3)
+
+    def test_no_se_cobra_un_pedido_vacio(self):
+        self.cobrar()
+        self.pedido.refresh_from_db()
+        self.assertEqual(self.pedido.estado, 'PENDIENTE')
+        self.assertEqual(MovimientosCaja.objects.count(), 0)
+
+    def test_promocion_de_madrugada_pertenece_al_dia_en_que_empezo(self):
+        promocion = self.crear_promocion(dias='5', hora_desde=time(22), hora_hasta=time(2))
+        sabado_a_la_una = VIERNES_19_HS.replace(day=19, hour=1)
+        domingo_a_la_una = VIERNES_19_HS.replace(day=20, hour=1)
+        self.assertFalse(promocion.esta_vigente(sabado_a_la_una))
+        self.assertTrue(promocion.esta_vigente(domingo_a_la_una))
+
+    def test_cambio_de_precio_va_en_otra_linea(self):
+        self.agregar(1)
+        Productos.objects.update(precio=1500)
+        self.agregar(1)
+        self.pedido.refresh_from_db()
+        self.assertEqual(self.pedido.total, 2500)
+
+    def test_no_se_elimina_una_promocion_usada_en_un_pedido_abierto(self):
+        promocion = self.crear_promocion()
+        self.agregar(1)
+        self.client.post(reverse('promocion_eliminar', args=[promocion.id]))
+        self.assertTrue(Promocion.objects.filter(id=promocion.id).exists())
+        self.cobrar()
+        self.client.post(reverse('promocion_eliminar', args=[promocion.id]))
+        self.assertFalse(Promocion.objects.filter(id=promocion.id).exists())
+        self.assertEqual(DetallePedido.objects.get().descuento, 400)
+
+    def test_promocion_con_precio_negativo_no_se_guarda(self):
+        self.client.post(reverse('promocion_nueva'), {
+            'nombre': 'Mala', 'tipo': 'PRECIO_FIJO', 'precio_fijo': '-100', 'categorias': [self.categoria.id],
+            'dias': ['4'], 'hora_desde': '18:00', 'hora_hasta': '21:00', 'activa': 'on',
+        })
+        self.assertFalse(Promocion.objects.exists())
+
+    def test_editar_promocion_conserva_sus_productos_inactivos(self):
+        promocion = self.crear_promocion()
+        promocion.productos.add(self.ipa)
+        self.ipa.alternar_activo()
+        pagina = self.client.get(reverse('promocion_editar', args=[promocion.id]))
+        self.assertIn(self.ipa, pagina.context['formulario'].fields['productos'].queryset)
+
+    def test_lo_que_se_vuelve_a_sumar_despues_de_bajar_va_a_la_cocina(self):
+        self.agregar(3)
+        self.pedido.enviar_comanda()
+        DetallePedido.objects.get().cambiar_cantidad(1)
+        DetallePedido.objects.get().cambiar_cantidad(2)
+        self.assertEqual(self.pedido.unidades_sin_comandar, 1)
+
+    def test_reserva_de_noche_aparece_en_su_dia(self):
+        zona_horaria = ZoneInfo('America/Argentina/Buenos_Aires')
+        manana = timezone.localdate() + timedelta(days=1)
+        Reservas.objects.create(
+            mesa=self.mesa, nombre='Pérez', fecha_hora=datetime.combine(manana, time(22), tzinfo=zona_horaria),
+        )
+        self.assertContains(self.client.get(reverse('reservas')), manana.strftime('%d/%m/%Y'))
+
+    def test_llego_la_reserva_y_la_mesa_sigue_ocupada(self):
+        reserva = Reservas.objects.create(mesa=self.mesa, nombre='Pérez', fecha_hora=timezone.now())
+        self.client.post(reverse('reserva_llego', args=[reserva.id]))
+        reserva.refresh_from_db()
+        self.assertTrue(reserva.activa)
+
+    def test_pedido_de_barra_no_ocupa_una_mesa(self):
+        mesa_libre = Mesas.objects.create(numero=2)
+        self.client.post(reverse('iniciar_pedido'), {'tipo': 'BARRA', 'mesa': mesa_libre.id})
+        mesa_libre.refresh_from_db()
+        self.assertEqual(mesa_libre.estado, 'LIBRE')
+
+    def test_buscar_por_numero_encuentra_la_mesa(self):
+        mesa_77 = Mesas.objects.create(numero=77)
+        pedido_de_la_mesa = Pedidos.objects.create(mesa=mesa_77)
+        pagina = self.client.get(reverse('pedido'), {'q': '77'})
+        self.assertIn(pedido_de_la_mesa, pagina.context['pedidos'])
+
+    def test_buscar_un_simbolo_raro_no_rompe(self):
+        self.assertEqual(self.client.get(reverse('pedido'), {'q': '²'}).status_code, 200)
+
+    def test_dashboard_cuenta_los_pedidos_que_cruzan_la_medianoche(self):
+        self.agregar(1)
+        Pedidos.objects.update(fecha_creacion=timezone.now() - timedelta(days=1))
+        self.assertEqual(self.client.get(reverse('dashboard')).context['pedidos_abiertos_count'], 1)
+        self.cobrar()
+        self.assertEqual(self.client.get(reverse('dashboard')).context['total_facturado_hoy'], 1000)
+
+    def test_producto_con_stock_de_sobra_no_figura_como_bajo(self):
+        pagina = self.client.get(reverse('reponer'), {'modo': 'todos'})
+        self.assertNotContains(pagina, '>Bajo<')
+        self.assertNotContains(self.client.get(reverse('reponer_stock', args=[self.ipa.id])), '(Bajo)')
+
+    def test_perdida_de_cero_unidades_no_se_acepta(self):
+        respuesta = self.client.post(
+            reverse('ajustar_stock', args=[self.ipa.id]), {'tipo': 'PERDIDA', 'cantidad': 0, 'motivo': 'nada'},
+        )
+        self.assertEqual(respuesta.status_code, 200)
+
+    def test_los_mensajes_de_error_se_ven_en_rojo(self):
+        cliente = Clientes.objects.create(nombre='Ana')
+        Pedidos.objects.create(cliente=cliente)
+        respuesta = self.client.post(reverse('eliminar_cliente', args=[cliente.id]), follow=True)
+        self.assertContains(respuesta, 'alert-danger')
+
+    def test_nombre_con_html_no_rompe_analytics(self):
+        Productos.objects.update(nombre='</script><b>IPA')
+        self.agregar(1)
+        self.cobrar()
+        self.assertNotContains(self.client.get(reverse('analytics')), '</script><b>IPA')
+
+    def test_dias_sin_ventas_aparecen_en_cero(self):
+        self.agregar(1)
+        self.cobrar()
+        ventas = ventas_por_dia(obtener_dataframe_ventas(7), 7)
+        self.assertEqual(len(ventas['labels']), 7)
+        self.assertEqual(ventas['valores'], [0, 0, 0, 0, 0, 0, 1000])
+
+    def test_borrar_una_categoria_nunca_borra_sus_productos(self):
+        with self.assertRaises(ProtectedError):
+            self.categoria.delete()
+        self.assertTrue(Productos.objects.filter(id=self.ipa.id).exists())
 
 
 @override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
@@ -1131,3 +1306,173 @@ class LoginTests(TestCase):
 
     def test_la_pagina_de_login_carga_sin_estar_logueado(self):
         self.assertEqual(self.client.get(reverse('login')).status_code, 200)
+
+
+class FiltrosYAccesosTests(BaseBarTest):
+    def test_reponer_filtra_por_la_categoria_elegida(self):
+        tragos = Categorias.objects.create(nombre='Tragos')
+        fernet = Productos.objects.create(nombre='Fernet', categoria=tragos, precio=3000, costo=1000, stock=20)
+        pagina = self.client.get(reverse('reponer'), {'modo': 'todos', 'categoria': tragos.id})
+        self.assertEqual(pagina.context['productos'], [fernet])
+
+    def test_reponer_ordena_al_tocar_cada_columna(self):
+        tragos = Categorias.objects.create(nombre='Tragos')
+        Productos.objects.create(nombre='Fernet', categoria=tragos, precio=3000, costo=1000, stock=20, stock_minimo=2)
+        Productos.objects.create(nombre='Agua', precio=500, costo=100, stock=1, stock_minimo=8)
+        orden_esperado = {
+            'producto': ['Agua', 'Fernet', 'IPA'],
+            'categoria': ['Agua', 'IPA', 'Fernet'],
+            'stock': ['Agua', 'IPA', 'Fernet'],
+            'minimo': ['Fernet', 'IPA', 'Agua'],
+            'diferencia': ['Fernet', 'IPA', 'Agua'],
+            'precio': ['Agua', 'IPA', 'Fernet'],
+        }
+        for columna, nombres in orden_esperado.items():
+            for sentido, esperados in {'asc': nombres, 'desc': nombres[::-1]}.items():
+                pagina = self.client.get(reverse('reponer'), {'modo': 'todos', 'orden': columna, 'sentido': sentido})
+                self.assertEqual([producto.nombre for producto in pagina.context['productos']], esperados)
+
+    def test_tocar_de_nuevo_la_misma_columna_invierte_el_orden(self):
+        pagina = self.client.get(reverse('reponer'), {'modo': 'todos', 'orden': 'stock', 'sentido': 'asc'})
+        self.assertContains(pagina, 'orden=stock&sentido=desc')
+        self.assertContains(pagina, 'orden=precio&sentido=asc')
+
+    def test_reponer_con_categoria_invalida_muestra_todas(self):
+        pagina = self.client.get(reverse('reponer'), {'modo': 'todos', 'categoria': 'x'})
+        self.assertEqual(pagina.context['productos'], [self.ipa])
+
+    def test_cada_mesa_lleva_a_donde_corresponde(self):
+        libre = Mesas.objects.create(numero=2)
+        reservada = Mesas.objects.create(numero=3)
+        Reservas.objects.create(mesa=reservada, nombre='Pérez', fecha_hora=timezone.now() + timedelta(minutes=10))
+        pagina = self.client.get(reverse('mesas'))
+        urls = {mesa['numero']: mesa['url'] for mesa in pagina.context['mesas']}
+        self.assertEqual(urls, {
+            1: reverse('ticket_pedido', args=[self.pedido.id]),
+            2: f"{reverse('iniciar_pedido')}?mesa={libre.id}",
+            3: reverse('reservas'),
+        })
+        self.assertContains(pagina, f'href="{urls[1]}"')
+
+
+class CargaRapidaTests(BaseBarTest):
+    def botones(self):
+        pagina = self.client.get(reverse('ticket_pedido', args=[self.pedido.id]))
+        return pagina, {fila['producto'].nombre: fila for fila in pagina.context['productos_para_cargar']}
+
+    def test_muestra_precio_y_stock_de_cada_producto(self):
+        pagina, botones = self.botones()
+        self.assertContains(pagina, f'name="producto" value="{self.ipa.id}"')
+        self.assertContains(pagina, '$1.000')
+        self.assertContains(pagina, 'Quedan 10')
+        self.assertFalse(botones['IPA']['agotado'])
+
+    def test_los_agotados_no_se_pueden_tocar_y_los_inactivos_no_aparecen(self):
+        Productos.objects.update(stock=0)
+        Productos.objects.create(nombre='Vieja', precio=1, costo=1, stock=5, activo=False)
+        pagina, botones = self.botones()
+        self.assertEqual(list(botones), ['IPA'])
+        self.assertTrue(botones['IPA']['agotado'])
+        self.assertContains(pagina, 'Agotado')
+
+    def test_avisa_la_misma_promocion_que_despues_se_cobra(self):
+        promocion = Promocion.objects.create(
+            nombre='Happy hour', tipo='PRECIO_FIJO', precio_fijo=600, hora_desde=time(0), hora_hasta=time(0),
+        )
+        promocion.categorias.add(self.categoria)
+        sin_categoria = Productos.objects.create(nombre='Agua', precio=500, costo=100, stock=5)
+        pagina, botones = self.botones()
+        self.assertEqual(botones['IPA']['promocion'], Promocion.vigente_para(self.ipa))
+        self.assertIsNone(botones['Agua']['promocion'])
+        self.assertIsNone(Promocion.vigente_para(sin_categoria))
+
+
+class SinInternetTests(BaseBarTest):
+    ARCHIVOS = ['vendor/bootstrap.min.css', 'vendor/bootstrap.bundle.min.js', 'vendor/chart.umd.js', 'assets/logo.png']
+
+    def test_las_pantallas_no_piden_nada_a_internet(self):
+        self.agregar(1)
+        self.cobrar()
+        paginas = [self.client.get(reverse(nombre)) for nombre in ('dashboard', 'analytics', 'pedido', 'caja')]
+        self.client.logout()
+        paginas.append(self.client.get(reverse('login')))
+        for pagina in paginas:
+            self.assertContains(pagina, '/static/vendor/bootstrap.min.css')
+            self.assertNotContains(pagina, 'https://')
+
+    def test_los_archivos_se_sirven_sin_login_y_con_debug_apagado(self):
+        self.client.logout()
+        for archivo in self.ARCHIVOS:
+            self.assertEqual(self.client.get(f'/static/{archivo}').status_code, 200)
+
+
+class BackupsTests(TransactionTestCase):
+    def setUp(self):
+        self.client.force_login(User.objects.create(username='mozo'))
+        carpeta_temporal = TemporaryDirectory()
+        self.addCleanup(carpeta_temporal.cleanup)
+        self.carpeta = Path(carpeta_temporal.name) / 'backups'
+        self.extra = Path(carpeta_temporal.name) / 'pendrive'
+        ajustes = override_settings(
+            BACKUP_AUTOMATICO=True, CARPETA_DE_BACKUPS=self.carpeta, CARPETA_EXTRA_DE_BACKUPS=str(self.extra),
+            CANTIDAD_DE_BACKUPS=3,
+        )
+        ajustes.enable()
+        self.addCleanup(ajustes.disable)
+        Backup.dia_del_ultimo_intento = None
+
+    def cantidad(self, carpeta=None):
+        return len(CarpetaDeBackups(carpeta or self.carpeta).archivos())
+
+    def test_el_backup_tiene_los_datos_y_se_copia_a_la_segunda_carpeta(self):
+        Clientes.objects.create(nombre='Ana')
+        archivo = Backup.crear()
+        for copia in (archivo, self.extra / archivo.name):
+            conexion = sqlite3.connect(copia)
+            self.assertEqual(conexion.execute('SELECT nombre FROM bar_web_clientes').fetchall(), [('Ana',)])
+            conexion.close()
+
+    def test_se_hace_uno_solo_por_dia_al_usar_la_app(self):
+        for _ in range(3):
+            self.client.get(reverse('cliente'))
+        self.assertEqual(self.cantidad(), 1)
+        Backup.dia_del_ultimo_intento = None
+        self.client.get(reverse('cliente'))
+        self.assertEqual(self.cantidad(), 1)
+
+    def test_al_cerrar_la_caja_se_hace_otro(self):
+        Cajas.abrir(1000, None)
+        Backup.dia_del_ultimo_intento = timezone.localdate()
+        self.client.post(reverse('caja_cerrar'), {'efectivo_contado': 1000})
+        self.assertEqual(self.cantidad(), 1)
+
+    def test_se_borran_solo_los_backups_mas_viejos(self):
+        self.carpeta.mkdir()
+        ajeno = self.carpeta / 'fotos.zip'
+        ajeno.touch()
+        for dia in range(1, 6):
+            (self.carpeta / f'contracultura-2026-01-0{dia}_10-00-00.sqlite3').touch()
+        nuevo = Backup.crear()
+        nombres = [archivo.name for archivo in CarpetaDeBackups(self.carpeta).archivos()]
+        self.assertEqual(nombres, [
+            nuevo.name, 'contracultura-2026-01-05_10-00-00.sqlite3', 'contracultura-2026-01-04_10-00-00.sqlite3',
+        ])
+        self.assertTrue(ajeno.exists())
+
+    def test_si_el_pendrive_no_esta_avisa_y_la_app_sigue(self):
+        with override_settings(CARPETA_EXTRA_DE_BACKUPS=str(self.extra / 'no' / 'existe')):
+            respuesta = self.client.get(reverse('cliente'))
+        self.assertContains(respuesta, 'no se pudo copiar')
+        self.assertEqual(self.cantidad(), 1)
+
+    def test_sin_login_no_se_hace_nada(self):
+        self.client.logout()
+        self.client.get(reverse('login'))
+        self.assertEqual(self.cantidad(), 0)
+
+    def test_pantalla_y_backup_a_mano(self):
+        Backup.dia_del_ultimo_intento = timezone.localdate()
+        self.assertContains(self.client.get(reverse('backups')), 'Todavía no hay backups')
+        respuesta = self.client.post(reverse('backup_crear'), follow=True)
+        self.assertContains(respuesta, 'Backup guardado')
+        self.assertEqual(self.cantidad(), 1)

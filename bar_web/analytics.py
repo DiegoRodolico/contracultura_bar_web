@@ -1,14 +1,21 @@
 import pandas as pd
 from django.db.models import F, Q, Sum
 from django.utils import timezone
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 
 from .models import Cajas, DetallePedido, EstadoCaja, MedioDePago, MovimientosCaja, TipoMovimientoCaja
 
 
+def primer_dia_del_periodo(dias):
+    return timezone.localdate() - timedelta(days=dias - 1)
+
+
+def inicio_del_periodo(dias):
+    return timezone.make_aware(datetime.combine(primer_dia_del_periodo(dias), time.min))
+
+
 def obtener_dataframe_ventas(dias=30):
- 
-    desde = timezone.now() - timedelta(days=dias)
+    desde = inicio_del_periodo(dias)
 
     qs = DetallePedido.objects.filter(
         pedido__estado='ENTREGADO',
@@ -50,8 +57,9 @@ def obtener_dataframe_ventas(dias=30):
     return df
 
 
-def ventas_por_dia(df):
-    tabla = df.groupby('dia')[['subtotal', 'ganancia']].sum().sort_index()
+def ventas_por_dia(df, dias):
+    todos_los_dias = [primer_dia_del_periodo(dias) + timedelta(days=numero) for numero in range(dias)]
+    tabla = df.groupby('dia')[['subtotal', 'ganancia']].sum().reindex(todos_los_dias, fill_value=0)
     return {
         'labels': [d.strftime('%d/%m') for d in tabla.index],
         'valores': [round(v, 2) for v in tabla['subtotal']],
@@ -71,7 +79,7 @@ def ganancia_por_producto(df):
 
 
 def ventas_por_medio_de_pago(dias):
-    desde = timezone.now() - timedelta(days=dias)
+    desde = inicio_del_periodo(dias)
     totales = dict(
         MovimientosCaja.objects.filter(tipo=TipoMovimientoCaja.VENTA, fecha_movimiento__gte=desde)
         .order_by().values_list('medio_de_pago').annotate(total=Sum('monto'))
@@ -84,7 +92,7 @@ def ventas_por_medio_de_pago(dias):
 
 
 def resumen_de_cajas(dias):
-    desde = timezone.now() - timedelta(days=dias)
+    desde = inicio_del_periodo(dias)
     cajas_cerradas = Cajas.objects.filter(estado=EstadoCaja.CERRADA, fecha_cierre__gte=desde).annotate(
         diferencia_de_arqueo=F('monto_final') - F('efectivo_esperado'),
     )

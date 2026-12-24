@@ -13,6 +13,12 @@
     .categoria-header:hover {
         background: linear-gradient(135deg, #343a56, #2b2d42);
     }
+    .categoria-header:not(.collapsed) {
+        color: #fff;
+    }
+    .categoria-header::after {
+        filter: brightness(0) invert(1);
+    }
     .categoria-icono {
         font-size: 1.4rem;
         margin-right: 8px;
@@ -37,6 +43,21 @@
     .stock-ok {
         color: #198754;
     }
+    .boton-encendido {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+        border: 1px solid currentColor;
+        border-radius: 50%;
+        background: transparent;
+        transition: background-color 0.15s ease, color 0.15s ease;
+    }
+    .boton-apagar { color: #dc3545; }
+    .boton-prender { color: #198754; }
+    .boton-apagar:hover { background: #dc3545; color: #fff; }
+    .boton-prender:hover { background: #198754; color: #fff; }
     .precio-tag {
         font-size: 1.1rem;
         font-weight: 700;

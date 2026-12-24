@@ -3,7 +3,7 @@
 {% block header %}Reservas{% endblock %}
 
 {% block content %}
-<div class="d-flex justify-content-between align-items-center mb-3">
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
     <div>
         <h4 class="mb-0">📅 Reservas</h4>
         <small class="text-muted">
@@ -16,7 +16,7 @@
     </div>
 </div>
 
-{% regroup reservas_activas by fecha_hora.date as reservas_por_dia %}
+{% regroup reservas_activas by dia as reservas_por_dia %}
 
 {% for dia in reservas_por_dia %}
 <div class="card mb-3">

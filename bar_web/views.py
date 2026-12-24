@@ -1,14 +1,15 @@
-from django.shortcuts import render, redirect, get_object_or_404
+from django.conf import settings
+from django.shortcuts import render, redirect, resolve_url, get_object_or_404
 from django.urls import reverse
-from django.http import HttpResponse
 from django.utils import timezone
+from django.utils.formats import number_format
 from django.db.models import Avg, Count, Max, Sum, F, Q, Case, When, Value, IntegerField, Prefetch
 from django.contrib import messages
 from django.db import transaction
 from django.utils.http import url_has_allowed_host_and_scheme, urlencode
 from django.views.decorators.http import require_POST
 from collections import Counter
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from django.core.paginator import Paginator
 from .models import (
     Clientes, Productos, Mesas, Pedidos, Categorias, DetallePedido, MovimientosInventario, TipoMovimiento,
@@ -20,7 +21,7 @@ from .forms import (
     productoForm, categoriaForm, ajusteStockForm, filtroHistorialForm, reservaForm, observacionesPedidoForm,
     aperturaCajaForm, cobroForm, movimientoCajaForm, cierreCajaForm, configuracionForm, promocionForm,
 )
-import json
+from .backups import Backup
 from .analytics import (
     obtener_dataframe_ventas, ventas_por_dia, top_productos,
     ventas_por_categoria, ventas_por_hora, ventas_por_tipo, resumen_general,
@@ -31,11 +32,13 @@ from .analytics import (
 NIVEL_AGOTADO = 0
 NIVEL_CRITICO = 1
 NIVEL_BAJO = 2
+NIVEL_NORMAL = 3
 
 NIVEL_LABELS = {
     NIVEL_AGOTADO: ('Agotado', 'danger'),
     NIVEL_CRITICO: ('Crítico', 'warning'),
     NIVEL_BAJO: ('Bajo', 'info'),
+    NIVEL_NORMAL: ('Normal', 'success'),
 }
 
 
@@ -44,7 +47,9 @@ def nivel_stock(stock, stock_minimo):
         return NIVEL_AGOTADO
     if stock_minimo and stock <= stock_minimo / 2:
         return NIVEL_CRITICO
-    return NIVEL_BAJO
+    if stock <= (stock_minimo or 0):
+        return NIVEL_BAJO
+    return NIVEL_NORMAL
 
 
 def productos_con_stock_bajo(solo_activos=True):
@@ -67,22 +72,27 @@ def productos_con_stock_bajo(solo_activos=True):
     return qs
 
 
-def volver_a_next(request, url_por_defecto):
+def obtener_url_de_vuelta(request, url_por_defecto):
     next_url = request.POST.get('next') or request.GET.get('next') or ''
     es_de_este_sitio = url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()})
-    if next_url and es_de_este_sitio:
-        return redirect(next_url)
-    return redirect(url_por_defecto)
+    return next_url if es_de_este_sitio else resolve_url(url_por_defecto)
+
+
+def volver_a_next(request, url_por_defecto):
+    return redirect(obtener_url_de_vuelta(request, url_por_defecto))
+
+
+def en_pesos(monto):
+    return f'${number_format(monto, 2, force_grouping=True)}'
 
 
 def dashboard(request):
     hoy = timezone.localdate()
-    inicio_hoy = timezone.make_aware(timezone.datetime.combine(hoy, timezone.datetime.min.time()))
+    inicio_hoy = timezone.make_aware(datetime.combine(hoy, time.min))
 
-    pedidos_hoy = Pedidos.objects.filter(fecha_creacion__gte=inicio_hoy)
-    pedidos_abiertos = pedidos_hoy.filter(estado__in=ESTADOS_ABIERTOS)
+    pedidos_abiertos = Pedidos.objects.filter(estado__in=ESTADOS_ABIERTOS)
 
-    total_facturado_hoy = pedidos_hoy.filter(estado='ENTREGADO').aggregate(
+    total_facturado_hoy = Pedidos.objects.filter(estado='ENTREGADO', fecha_cierre__gte=inicio_hoy).aggregate(
         s=Sum('total')
     )['s'] or 0
 
@@ -98,7 +108,7 @@ def dashboard(request):
     mesas_ocupadas = Mesas.objects.filter(estado='OCUPADA')
     mesas_libres = Mesas.objects.filter(estado='LIBRE').count()
 
-    ultimos_pedidos = Pedidos.objects.all().order_by('-fecha_creacion')[:10]
+    ultimos_pedidos = Pedidos.objects.select_related('mesa', 'cliente').order_by('-fecha_creacion')[:10]
 
     context = {
         'pedidos_abiertos_count': pedidos_abiertos.count(),
@@ -127,6 +137,47 @@ MODO_TODOS = 'todos'
 MODO_CRITICOS = 'criticos'
 
 
+DE_MENOR_A_MAYOR = 'asc'
+DE_MAYOR_A_MENOR = 'desc'
+
+FLECHA_SEGUN_SENTIDO = {DE_MENOR_A_MAYOR: '▲', DE_MAYOR_A_MENOR: '▼'}
+
+COLUMNAS_DE_REPONER = [
+    ('producto', 'Producto', ''),
+    ('categoria', 'Categoría', ''),
+    ('stock', 'Stock actual', 'text-end'),
+    ('minimo', 'Stock mínimo', 'text-end'),
+    ('diferencia', 'Diferencia', 'text-end'),
+    ('precio', 'Precio', 'text-end'),
+    ('nivel', 'Nivel', ''),
+]
+
+VALOR_SEGUN_COLUMNA = {
+    'producto': lambda producto: producto.nombre.lower(),
+    'categoria': lambda producto: producto.categoria.nombre.lower() if producto.categoria else '',
+    'stock': lambda producto: producto.stock or 0,
+    'minimo': lambda producto: producto.stock_minimo or 0,
+    'diferencia': lambda producto: producto.diferencia,
+    'precio': lambda producto: producto.precio,
+    'nivel': lambda producto: producto.nivel,
+}
+
+
+def columnas_para_ordenar(orden, sentido):
+    sentido_actual = {orden: sentido if sentido == DE_MAYOR_A_MENOR else DE_MENOR_A_MAYOR}
+    sentido_al_tocar = {DE_MENOR_A_MAYOR: DE_MAYOR_A_MENOR}
+    return [
+        {
+            'clave': clave,
+            'titulo': titulo,
+            'alineacion': alineacion,
+            'flecha': FLECHA_SEGUN_SENTIDO.get(sentido_actual.get(clave), ''),
+            'sentido_al_tocar': sentido_al_tocar.get(sentido_actual.get(clave), DE_MENOR_A_MAYOR),
+        }
+        for clave, titulo, alineacion in COLUMNAS_DE_REPONER
+    ]
+
+
 def reponer(request):
     modo = request.GET.get('modo', MODO_CRITICOS)
     if modo not in (MODO_CRITICOS, MODO_TODOS):
@@ -148,32 +199,37 @@ def reponer(request):
                 p.margen = 0
             p.diferencia = (p.stock_minimo or 0) - (p.stock or 0)
 
-    if q:
-        qs = [p for p in qs if q.lower() in p.nombre.lower()]
+    productos = [producto for producto in qs if q.lower() in producto.nombre.lower()]
+    lista_categorias = Categorias.objects.order_by('nombre')
+    ids_de_categorias = frozenset(str(categoria.id) for categoria in lista_categorias)
 
-    categorias_list = Categorias.objects.all().order_by('nombre')
-    if categoria_id:
-        try:
-            qs = [p for p in qs if p.categoria_id == int(categoria_id)]
-        except (ValueError, TypeError):
-            categoria_id = ''
+    if categoria_id in ids_de_categorias:
+        productos = [producto for producto in productos if str(producto.categoria_id) == categoria_id]
+    else:
+        categoria_id = ''
 
-    total_productos = len(qs) if isinstance(qs, list) else qs.count()
+    orden = request.GET.get('orden')
+    sentido = request.GET.get('sentido')
+    if orden in VALOR_SEGUN_COLUMNA:
+        productos.sort(key=VALOR_SEGUN_COLUMNA['producto'])
+        productos.sort(key=VALOR_SEGUN_COLUMNA[orden], reverse=sentido == DE_MAYOR_A_MENOR)
 
     return render(request, 'reponer.html', {
-        'productos': qs,
-        'total_productos': total_productos,
+        'productos': productos,
+        'total_productos': len(productos),
         'modo': modo,
         'q': q,
-        'categoria_id': str(categoria_id),
-        'categorias': categorias_list,
+        'categoria_id': categoria_id,
+        'categorias': lista_categorias,
+        'orden': orden,
+        'sentido': sentido,
+        'columnas': columnas_para_ordenar(orden, sentido),
     })
 
 
 def reponer_stock(request, producto_id):
     producto = get_object_or_404(Productos, id=producto_id)
     stock_anterior = producto.stock or 0
-    next_url = request.GET.get('next') or request.POST.get('next') or ''
 
     if request.method == 'POST':
         form = reponerStockForm(request.POST)
@@ -184,7 +240,7 @@ def reponer_stock(request, producto_id):
             producto.reponer(cantidad, motivo=form.cleaned_data['motivo'])
             if nuevo_minimo is not None:
                 producto.stock_minimo = nuevo_minimo
-                producto.save()
+                producto.save(update_fields=['stock_minimo'])
 
             messages.success(
                 request,
@@ -204,7 +260,7 @@ def reponer_stock(request, producto_id):
         'nivel': nivel,
         'nivel_label': nivel_label,
         'nivel_color': nivel_color,
-        'next_url': next_url,
+        'url_de_vuelta': obtener_url_de_vuelta(request, 'stock_critico'),
     })
 
 
@@ -392,7 +448,8 @@ def cliente_detalle(request, cliente_id):
 def agregar_cliente(request):
     formulario_cliente = clienteForm(request.POST or None, request.FILES or None)
     if formulario_cliente.is_valid():
-        formulario_cliente.save()
+        cliente_nuevo = formulario_cliente.save()
+        messages.success(request, f'Cliente "{cliente_nuevo.nombre}" agregado.')
         return redirect('cliente')
     return render(request, 'agregar_cliente.html', {'formulario_cliente': formulario_cliente})
 
@@ -463,13 +520,10 @@ def pedido(request):
         qs = qs.filter(estado=estado)
 
     if q:
-        if q.isdigit():
-            qs = qs.filter(id=int(q))
+        if q.isdecimal():
+            qs = qs.filter(Q(id=int(q)) | Q(mesa__numero=int(q)))
         else:
-            qs = qs.filter(
-                Q(cliente__nombre__icontains=q) |
-                Q(mesa__numero__icontains=q)
-            )
+            qs = qs.filter(cliente__nombre__icontains=q)
 
     qs = qs.select_related('mesa', 'cliente').order_by('-fecha_creacion')
 
@@ -504,6 +558,15 @@ def pedido(request):
     })
 
 
+def url_de_la_mesa(mesa, pedido_id):
+    url_del_pedido = reverse('ticket_pedido', args=[pedido_id]) if pedido_id else reverse('pedido')
+    return {
+        EstadoMesa.LIBRE: f"{reverse('iniciar_pedido')}?mesa={mesa.id}",
+        EstadoMesa.OCUPADA: url_del_pedido,
+        EstadoMesa.RESERVADA: reverse('reservas'),
+    }[mesa.estado]
+
+
 def _mesas_para_grid():
     Reservas.actualizar_estado_mesas()
     mesas_qs = list(Mesas.objects.order_by('numero'))
@@ -514,6 +577,10 @@ def _mesas_para_grid():
     )
     for reserva in reservas_de_las_proximas_horas:
         proxima_reserva.setdefault(reserva.mesa_id, reserva)
+
+    pedido_abierto_de_cada_mesa = dict(
+        Pedidos.objects.filter(estado__in=ESTADOS_ABIERTOS, mesa__isnull=False).order_by('id').values_list('mesa_id', 'id')
+    )
 
     cantidad_por_estado = Counter(mesa.estado for mesa in mesas_qs)
 
@@ -526,6 +593,7 @@ def _mesas_para_grid():
             'ubicacion': mesa.get_ubicacion_display(),
             'capacidad': mesa.capacidad,
             'reserva': proxima_reserva.get(mesa.id),
+            'url': url_de_la_mesa(mesa, pedido_abierto_de_cada_mesa.get(mesa.id)),
         }
         for mesa in mesas_qs
     ]
@@ -544,10 +612,10 @@ def iniciar_pedido(request):
         'observaciones': request.GET.get('observaciones'),
     })
     if request.method == 'POST' and formulario_inicial.is_valid():
-        pedido_nuevo = formulario_inicial.save()
-
-        if pedido_nuevo.mesa:
-            pedido_nuevo.mesa.ocupar()
+        with transaction.atomic():
+            pedido_nuevo = formulario_inicial.save()
+            if pedido_nuevo.mesa:
+                pedido_nuevo.mesa.ocupar()
 
         return redirect('ticket_pedido', pedido_id=pedido_nuevo.id)
 
@@ -560,6 +628,27 @@ def iniciar_pedido(request):
         'mesas_ocupadas': mesas_ocupadas,
         'mesas_reservadas': mesas_reservadas,
     })
+
+
+COLOR_SEGUN_NIVEL = {
+    NIVEL_AGOTADO: 'danger',
+    NIVEL_CRITICO: 'danger',
+    NIVEL_BAJO: 'warning-emphasis',
+    NIVEL_NORMAL: 'muted',
+}
+
+
+def productos_para_cargar():
+    promociones_vigentes = Promocion.vigentes_ahora()
+    return [
+        {
+            'producto': producto,
+            'agotado': (producto.stock or 0) <= 0,
+            'color_del_stock': COLOR_SEGUN_NIVEL[nivel_stock(producto.stock, producto.stock_minimo)],
+            'promocion': next((promocion for promocion in promociones_vigentes if promocion.incluye(producto)), None),
+        }
+        for producto in Productos.objects.filter(activo=True).select_related('categoria').order_by('categoria__nombre', 'nombre')
+    ]
 
 
 def ticket_pedido(request, pedido_id):
@@ -581,6 +670,8 @@ def ticket_pedido(request, pedido_id):
         'pedido': pedido_actual,
         'detalles': pedido_actual.detallepedido_set.select_related('producto'),
         'formulario_pedido': formulario_pedido,
+        'productos_para_cargar': productos_para_cargar() if pedido_actual.abierto else [],
+        'categorias': Categorias.objects.filter(productos__activo=True).distinct().order_by('nombre'),
         'formulario_observaciones': observacionesPedidoForm(instance=pedido_actual),
         'formulario_cobro': cobroForm(),
         'hay_caja_abierta': Cajas.hay_una_abierta(),
@@ -630,6 +721,8 @@ def eliminar_detalle(request, detalle_id):
         detalle.quitar()
     except ErrorDelBar as error:
         messages.error(request, str(error))
+    except DetallePedido.DoesNotExist:
+        messages.info(request, 'Ese producto ya se había quitado del pedido.')
     return redirect('ticket_pedido', pedido_id=pedido_id)
 
 
@@ -653,7 +746,7 @@ def cerrar_pedido(request, pedido_id):
         return redirect('ticket_pedido', pedido_id=pedido_actual.id)
     try:
         pedido_actual.cobrar(formulario_cobro.cleaned_data['medio_de_pago'], usuario=request.user)
-        messages.success(request, f'Pedido #{pedido_actual.id} cobrado (${pedido_actual.total}) y entregado.')
+        messages.success(request, f'Pedido #{pedido_actual.id} cobrado ({en_pesos(pedido_actual.total)}) y entregado.')
     except ErrorDelBar as error:
         messages.warning(request, str(error))
         return redirect('ticket_pedido', pedido_id=pedido_actual.id)
@@ -860,13 +953,13 @@ def analytics_view(request):
         'resumen': resumen_general(df, dias),
         'mas_ganancia': productos_por_ganancia[:10],
         'menor_margen': sorted(productos_por_ganancia, key=lambda fila: fila['margen'])[:5],
-        'ventas_medio_de_pago_json': json.dumps(ventas_por_medio_de_pago(dias)),
+        'ventas_medio_de_pago': ventas_por_medio_de_pago(dias),
         'cajas': resumen_de_cajas(dias),
-        'ventas_por_dia_json': json.dumps(ventas_por_dia(df)),
-        'top_productos_json': json.dumps(top_productos(df)),
-        'ventas_categoria_json': json.dumps(ventas_por_categoria(df)),
-        'ventas_hora_json': json.dumps(ventas_por_hora(df)),
-        'ventas_tipo_json': json.dumps(ventas_por_tipo(df)),
+        'ventas_por_dia': ventas_por_dia(df, dias),
+        'top_productos': top_productos(df),
+        'ventas_categoria': ventas_por_categoria(df),
+        'ventas_hora': ventas_por_hora(df),
+        'ventas_tipo': ventas_por_tipo(df),
     }
     return render(request, 'analytics.html', contexto)
 
@@ -906,7 +999,7 @@ def caja_abrir(request):
         return redirect('caja')
     try:
         caja_nueva = Cajas.abrir(formulario_apertura.cleaned_data['monto_inicial'], request.user)
-        messages.success(request, f'{caja_nueva} abierta con ${caja_nueva.monto_inicial}.')
+        messages.success(request, f'{caja_nueva} abierta con {en_pesos(caja_nueva.monto_inicial)}.')
     except ErrorDelBar as error:
         messages.warning(request, str(error))
     return redirect('caja')
@@ -923,7 +1016,7 @@ def caja_movimiento(request):
         caja_actual = Cajas.caja_abierta()
         registrar_movimiento = ACCION_SEGUN_TIPO_DE_MOVIMIENTO[datos['tipo']]
         registrar_movimiento(caja_actual, datos['monto'], datos['medio_de_pago'], datos['descripcion'], request.user)
-        messages.success(request, f'Movimiento registrado: {datos["descripcion"]} (${datos["monto"]}).')
+        messages.success(request, f'Movimiento registrado: {datos["descripcion"]} ({en_pesos(datos["monto"])}).')
     except ErrorDelBar as error:
         messages.warning(request, str(error))
     return redirect('caja')
@@ -942,6 +1035,7 @@ def caja_cerrar(request):
             formulario_cierre.cleaned_data['observaciones'],
         )
         messages.success(request, f'{caja_actual} cerrada.')
+        Backup.crear_y_avisar_si_falla(request)
     except ErrorDelBar as error:
         messages.warning(request, str(error))
         return redirect('caja')
@@ -982,6 +1076,25 @@ def configuracion(request):
         'texto_boton': 'Guardar',
         'url_cancelar': reverse('dashboard'),
     })
+
+
+def backups(request):
+    return render(request, 'backups.html', {
+        'backups': Backup.carpeta().listar(),
+        'carpeta': settings.CARPETA_DE_BACKUPS,
+        'carpeta_extra': settings.CARPETA_EXTRA_DE_BACKUPS,
+        'cantidad_maxima': settings.CANTIDAD_DE_BACKUPS,
+    })
+
+
+@require_POST
+def backup_crear(request):
+    try:
+        archivo = Backup.crear()
+        messages.success(request, f'Backup guardado: {archivo.name}.')
+    except ErrorDelBar as error:
+        messages.error(request, str(error))
+    return redirect('backups')
 
 
 def promociones(request):
@@ -1040,6 +1153,9 @@ def promocion_activar(request, promocion_id):
 @require_POST
 def promocion_eliminar(request, promocion_id):
     promocion_actual = get_object_or_404(Promocion, id=promocion_id)
-    promocion_actual.delete()
-    messages.success(request, f'Promoción "{promocion_actual}" eliminada.')
+    try:
+        promocion_actual.eliminar()
+        messages.success(request, f'Promoción "{promocion_actual}" eliminada.')
+    except ErrorDelBar as error:
+        messages.warning(request, str(error))
     return redirect('promociones')

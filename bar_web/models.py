@@ -46,6 +46,21 @@ class NadaParaComandar(ErrorDelBar):
         super().__init__(f'El pedido #{pedido.id} no tiene productos nuevos para mandar a la cocina.')
 
 
+class PedidoSinProductos(ErrorDelBar):
+    def __init__(self, pedido):
+        super().__init__(f'El pedido #{pedido.id} no tiene productos: cargale algo o cancelalo.')
+
+
+class MesaOcupada(ErrorDelBar):
+    def __init__(self, mesa):
+        super().__init__(f'La mesa {mesa.numero} todavía está ocupada: cobrá ese pedido o cambiá la mesa de la reserva.')
+
+
+class PromocionEnUso(ErrorDelBar):
+    def __init__(self, promocion):
+        super().__init__(f'"{promocion}" está en un pedido sin cobrar: desactivala ahora y eliminala después de cobrarlo.')
+
+
 class AnchoDelPapel(models.IntegerChoices):
     ANGOSTO = 58, '58 mm'
     COMUN = 80, '80 mm'
@@ -116,6 +131,7 @@ class Cajas(models.Model):
         return cls.objects.filter(estado=EstadoCaja.ABIERTA).exists()
 
     @classmethod
+    @transaction.atomic
     def abrir(cls, monto_inicial, usuario):
         caja_existente = cls.objects.filter(estado=EstadoCaja.ABIERTA).first()
         if caja_existente:
@@ -127,9 +143,11 @@ class Cajas(models.Model):
         return self.estado == EstadoCaja.ABIERTA
 
     def verificar_abierta(self):
+        self.refresh_from_db()
         if not self.abierta:
             raise CajaCerrada()
 
+    @transaction.atomic
     def _registrar(self, tipo, monto, medio_de_pago, descripcion, usuario=None, pedido=None):
         self.verificar_abierta()
         return self.movimientoscaja_set.create(
@@ -167,6 +185,7 @@ class Cajas(models.Model):
     def diferencia(self):
         return self.monto_final - self.efectivo_esperado
 
+    @transaction.atomic
     def cerrar(self, efectivo_contado, observaciones=''):
         self.verificar_abierta()
         self.efectivo_esperado = self.calcular_efectivo_esperado()
@@ -310,11 +329,15 @@ class Reservas(models.Model):
         ordering = ['fecha_hora']
 
     def __str__(self):
-        return f'Reserva de {self.nombre} - Mesa {self.mesa.numero} - {self.fecha_hora:%d/%m %H:%M}'
+        return f'Reserva de {self.nombre} - Mesa {self.mesa.numero} - {timezone.localtime(self.fecha_hora):%d/%m %H:%M}'
 
     @property
     def activa(self):
         return self.estado == EstadoReserva.ACTIVA
+
+    @property
+    def dia(self):
+        return timezone.localtime(self.fecha_hora).date()
 
     @property
     def texto_para_pedido(self):
@@ -336,7 +359,9 @@ class Reservas(models.Model):
         Mesas.objects.filter(estado=EstadoMesa.LIBRE, id__in=mesas_con_reserva_cerca).update(estado=EstadoMesa.RESERVADA)
         Mesas.objects.filter(estado=EstadoMesa.RESERVADA).exclude(id__in=mesas_con_reserva_cerca).update(estado=EstadoMesa.LIBRE)
 
+    @transaction.atomic
     def _cerrar(self, estado_final):
+        self.refresh_from_db()
         if not self.activa:
             raise ReservaNoActiva(self)
         self.estado = estado_final
@@ -344,6 +369,8 @@ class Reservas(models.Model):
         Reservas.actualizar_estado_mesas()
 
     def cumplir(self):
+        if self.mesa.estado == EstadoMesa.OCUPADA:
+            raise MesaOcupada(self.mesa)
         self._cerrar(EstadoReserva.CUMPLIDA)
 
     def cancelar(self):
@@ -351,8 +378,8 @@ class Reservas(models.Model):
 
 
 class Pedidos(models.Model):
-    mesa = models.ForeignKey(Mesas, models.DO_NOTHING, blank=True, null=True)
-    cliente = models.ForeignKey(Clientes, models.DO_NOTHING, blank=True, null=True)
+    mesa = models.ForeignKey(Mesas, models.PROTECT, blank=True, null=True)
+    cliente = models.ForeignKey(Clientes, models.PROTECT, blank=True, null=True)
     estado = models.CharField(max_length=20, choices=EstadoPedido.choices, default=EstadoPedido.PENDIENTE)
     tipo = models.CharField(max_length=11, choices=TipoPedido.choices, default=TipoPedido.MESA)
     total = models.DecimalField(max_digits=10, decimal_places=2, blank=True, null=True, default=0)
@@ -372,6 +399,7 @@ class Pedidos(models.Model):
         return SIGUIENTE_ESTADO.get(self.estado)
 
     def verificar_abierto(self):
+        self.refresh_from_db()
         if not self.abierto:
             raise PedidoCerrado(self)
 
@@ -385,7 +413,9 @@ class Pedidos(models.Model):
         producto.descontar_stock(cantidad, pedido=self)
 
         promocion = Promocion.vigente_para(producto)
-        detalle = self.detallepedido_set.filter(producto=producto, promocion=promocion).first() or DetallePedido(
+        detalle = self.detallepedido_set.filter(
+            producto=producto, promocion=promocion, precio_unitario=producto.precio,
+        ).first() or DetallePedido(
             pedido=self, producto=producto, cantidad=0, precio_unitario=producto.precio, costo_unitario=producto.costo,
             promocion=promocion,
         )
@@ -394,11 +424,13 @@ class Pedidos(models.Model):
         detalle.save()
         self.recalcular_total()
 
+    @transaction.atomic
     def actualizar_observaciones(self, texto):
         self.verificar_abierto()
         self.observaciones = texto.strip()
         self.save()
 
+    @transaction.atomic
     def cambiar_estado(self, estado_nuevo):
         self.verificar_abierto()
         if estado_nuevo not in ESTADOS_ABIERTOS:
@@ -449,6 +481,9 @@ class Pedidos(models.Model):
     @transaction.atomic
     def cobrar(self, medio_de_pago, usuario=None):
         caja = Cajas.caja_abierta()
+        self.verificar_abierto()
+        if not self.detallepedido_set.exists():
+            raise PedidoSinProductos(self)
         self.entregar()
         caja.cobrar_pedido(self, medio_de_pago, usuario)
 
@@ -462,7 +497,7 @@ class Pedidos(models.Model):
 
 class Productos(models.Model):
     nombre = models.CharField(max_length=100)
-    categoria = models.ForeignKey(Categorias, models.CASCADE, blank=True, null=True)
+    categoria = models.ForeignKey(Categorias, models.PROTECT, blank=True, null=True)
     precio = models.DecimalField(max_digits=10, decimal_places=2)
     costo = models.DecimalField(max_digits=10, decimal_places=2)
     stock = models.IntegerField(blank=True, null=True, default=0)
@@ -474,12 +509,13 @@ class Productos(models.Model):
     def __str__(self):
         return self.nombre
 
-
+    @transaction.atomic
     def _mover_stock(self, cantidad, tipo, pedido=None, motivo=''):
         if cantidad == 0:
             return
+        self.refresh_from_db(fields=['stock'])
         self.stock = (self.stock or 0) + cantidad
-        self.save()
+        self.save(update_fields=['stock'])
         MovimientosInventario.objects.create(
             producto=self,
             tipo=tipo,
@@ -491,10 +527,12 @@ class Productos(models.Model):
         )
 
     def _verificar_disponible(self, cantidad):
+        self.refresh_from_db(fields=['stock'])
         disponible = self.stock or 0
         if cantidad > disponible:
             raise StockInsuficiente(self, disponible)
 
+    @transaction.atomic
     def descontar_stock(self, cantidad, pedido=None):
         self._verificar_disponible(cantidad)
         self._mover_stock(-cantidad, TipoMovimiento.VENTA, pedido=pedido)
@@ -505,11 +543,14 @@ class Productos(models.Model):
     def reponer(self, cantidad, motivo=''):
         self._mover_stock(cantidad, TipoMovimiento.REPOSICION, motivo=motivo)
 
+    @transaction.atomic
     def registrar_perdida(self, cantidad, motivo):
         self._verificar_disponible(cantidad)
         self._mover_stock(-cantidad, TipoMovimiento.PERDIDA, motivo=motivo)
 
+    @transaction.atomic
     def ajustar_a_conteo(self, stock_contado, motivo):
+        self.refresh_from_db(fields=['stock'])
         self._mover_stock(stock_contado - (self.stock or 0), TipoMovimiento.AJUSTE, motivo=motivo)
 
     def alternar_activo(self):
@@ -561,12 +602,24 @@ class Promocion(models.Model):
     def esta_vigente(self, momento=None):
         momento_local = timezone.localtime(momento or timezone.now())
         hora = momento_local.time()
+        dia_de_hoy = momento_local.weekday()
+        dia_de_ayer = (dia_de_hoy - 1) % 7
         cruza_la_medianoche = self.hora_hasta <= self.hora_desde
+        empezo_hoy = dia_de_hoy in self.dias_elegidos and hora >= self.hora_desde
+        empezo_ayer = dia_de_ayer in self.dias_elegidos and hora < self.hora_hasta
         dentro_del_horario = {
-            False: self.hora_desde <= hora < self.hora_hasta,
-            True: hora >= self.hora_desde or hora < self.hora_hasta,
+            False: empezo_hoy and hora < self.hora_hasta,
+            True: empezo_hoy or empezo_ayer,
         }[cruza_la_medianoche]
-        return self.activa and momento_local.weekday() in self.dias_elegidos and dentro_del_horario
+        return self.activa and dentro_del_horario
+
+    @classmethod
+    def vigentes_ahora(cls):
+        promociones_activas = cls.objects.filter(activa=True).prefetch_related('categorias', 'productos')
+        return [promocion for promocion in promociones_activas if promocion.esta_vigente()]
+
+    def incluye(self, producto):
+        return producto in self.productos.all() or producto.categoria in self.categorias.all()
 
     @classmethod
     def vigente_para(cls, producto, momento=None):
@@ -592,10 +645,16 @@ class Promocion(models.Model):
         self.activa = not self.activa
         self.save()
 
+    @transaction.atomic
+    def eliminar(self):
+        if self.detallepedido_set.filter(pedido__estado__in=ESTADOS_ABIERTOS).exists():
+            raise PromocionEnUso(self)
+        self.delete()
+
 
 class DetallePedido(models.Model):
     pedido = models.ForeignKey(Pedidos, models.CASCADE, blank=True, null=True)
-    producto = models.ForeignKey(Productos, models.DO_NOTHING, blank=True, null=True)
+    producto = models.ForeignKey(Productos, models.PROTECT, blank=True, null=True)
     cantidad = models.IntegerField()
     cantidad_comandada = models.IntegerField(default=0)
     precio_unitario = models.DecimalField(max_digits=10, decimal_places=2)
@@ -615,6 +674,7 @@ class DetallePedido(models.Model):
 
     @transaction.atomic
     def cambiar_cantidad(self, cantidad_nueva):
+        self.refresh_from_db()
         self.pedido.verificar_abierto()
         diferencia = cantidad_nueva - self.cantidad
 
@@ -622,12 +682,14 @@ class DetallePedido(models.Model):
         mover_stock(abs(diferencia), pedido=self.pedido)
 
         self.cantidad = cantidad_nueva
+        self.cantidad_comandada = min(self.cantidad_comandada, cantidad_nueva)
         self.calcular_subtotal()
         self.save()
         self.pedido.recalcular_total()
 
     @transaction.atomic
     def quitar(self):
+        self.refresh_from_db()
         self.pedido.verificar_abierto()
         if self.producto:
             self.producto.devolver_stock(self.cantidad, pedido=self.pedido)
@@ -654,7 +716,7 @@ class MovimientosCaja(models.Model):
 
 
 class MovimientosInventario(models.Model):
-    producto = models.ForeignKey(Productos, models.DO_NOTHING)
+    producto = models.ForeignKey(Productos, models.PROTECT)
     tipo = models.CharField(max_length=20, choices=TipoMovimiento.choices)
     cantidad = models.IntegerField()
     stock_resultante = models.IntegerField(blank=True, null=True)

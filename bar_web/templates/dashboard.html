@@ -11,7 +11,7 @@
         <div class="col-md-3">
             <div class="card shadow-sm h-100">
                 <div class="card-body">
-                    <div class="text-muted small">Pedidos abiertos hoy</div>
+                    <div class="text-muted small">Pedidos abiertos</div>
                     <div class="display-6 fw-bold text-primary">{{ pedidos_abiertos_count }}</div>
                     <a href="/pedido" class="small">Ver pedidos &rarr;</a>
                 </div>
@@ -21,7 +21,7 @@
             <div class="card shadow-sm h-100">
                 <div class="card-body">
                     <div class="text-muted small">Facturado hoy</div>
-                    <div class="display-6 fw-bold text-success">${{ total_facturado_hoy }}</div>
+                    <div class="display-6 fw-bold text-success">${{ total_facturado_hoy|floatformat:"0g" }}</div>
                 </div>
             </div>
         </div>
@@ -80,6 +80,7 @@
                 </div>
                 <div class="card-body p-0">
                     {% if ultimos_pedidos %}
+                    <div class="table-responsive">
                     <table class="table table-sm mb-0">
                         <thead>
                             <tr>
@@ -116,7 +117,7 @@
                                         <span class="badge bg-primary">Pendiente</span>
                                     {% endif %}
                                 </td>
-                                <td class="text-end">${{ p.total|default_if_none:"0" }}</td>
+                                <td class="text-end">${{ p.total|default_if_none:0|floatformat:"2g" }}</td>
                                 <td class="small text-muted">{{ p.fecha_creacion|date:"d/m H:i" }}</td>
                                 <td>
                                     <a href="{% url 'ticket_pedido' p.id %}" class="btn btn-sm btn-outline-primary">Ver</a>
@@ -125,6 +126,7 @@
                             {% endfor %}
                         </tbody>
                     </table>
+                    </div>
                     {% else %}
                     <div class="p-4 text-muted text-center">
                         Todavía no hay pedidos cargados.

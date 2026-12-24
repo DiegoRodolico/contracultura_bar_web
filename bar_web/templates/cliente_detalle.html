@@ -3,7 +3,7 @@
 {% block header %}Cliente: {{ cliente.nombre }}{% endblock %}
 
 {% block content %}
-<div class="d-flex justify-content-between align-items-center mb-3">
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
     <div>
         <h4 class="mb-0">{{ cliente.nombre }}</h4>
         <small class="text-muted">
@@ -34,13 +34,13 @@
     <div class="col-md">
         <div class="card card-body text-center">
             <div class="small text-muted">Total gastado</div>
-            <div class="fs-3 fw-bold">${{ resumen.total_gastado|default:0|floatformat:0 }}</div>
+            <div class="fs-3 fw-bold">${{ resumen.total_gastado|default:0|floatformat:"0g" }}</div>
         </div>
     </div>
     <div class="col-md">
         <div class="card card-body text-center">
             <div class="small text-muted">Ticket promedio</div>
-            <div class="fs-3 fw-bold">${{ resumen.ticket_promedio|default:0|floatformat:0 }}</div>
+            <div class="fs-3 fw-bold">${{ resumen.ticket_promedio|default:0|floatformat:"0g" }}</div>
         </div>
     </div>
     <div class="col-md">
@@ -79,7 +79,7 @@
                             <td class="small text-muted">{{ pedido.fecha_creacion|date:"d/m/Y H:i" }}</td>
                             <td>{{ pedido.get_tipo_display }}{% if pedido.mesa %} · Mesa {{ pedido.mesa.numero }}{% endif %}</td>
                             <td><span class="badge bg-light text-dark border">{{ pedido.get_estado_display }}</span></td>
-                            <td class="text-end fw-bold">${{ pedido.total|default_if_none:0 }}</td>
+                            <td class="text-end fw-bold">${{ pedido.total|default_if_none:0|floatformat:"2g" }}</td>
                         </tr>
                         {% empty %}
                         <tr><td class="text-muted text-center py-3">Sin pedidos.</td></tr>

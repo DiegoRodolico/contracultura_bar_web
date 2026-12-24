@@ -2,14 +2,106 @@
 
 {% block header %}Pedido #{{ pedido.id }}{% endblock %}
 
-{% block extra_css %}{% endblock %}
+{% block extra_css %}
+<style>
+    .grilla-de-productos {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+        gap: 8px;
+        max-height: 420px;
+        overflow-y: auto;
+    }
+    .boton-producto {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 4px;
+        min-height: 88px;
+        padding: 10px;
+        border: 1px solid #ced4da;
+        border-radius: 10px;
+        background: #fff;
+        text-align: left;
+    }
+    .boton-producto .badge {
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .boton-producto:hover:not(:disabled), .boton-producto:focus-visible {
+        border-color: #0d6efd;
+        background: #eef4ff;
+    }
+    .boton-producto:disabled {
+        background: #f1f3f5;
+        opacity: 0.6;
+    }
+</style>
+{% endblock %}
 
-{% block extra_js %}{% endblock %}
+{% block extra_js %}
+{% if pedido.abierto %}
+<script>
+(function() {
+    const botonesDeCategoria = document.querySelectorAll('#cargaRapida [data-categoria]');
+    const botonesDeProducto = document.querySelectorAll('.boton-producto');
+    const buscador = document.getElementById('buscarProducto');
+    const clavePosicion = 'posicion-del-pedido';
+    const claveCategoria = 'categoria-del-pedido-{{ pedido.id }}';
+    const categoriaGuardada = sessionStorage.getItem(claveCategoria) || '';
+    let categoriaElegida = [...botonesDeCategoria].some(boton => boton.dataset.categoria === categoriaGuardada) ? categoriaGuardada : '';
+
+    const simplificar = texto => texto.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+    function mostrarProductos() {
+        const texto = simplificar(buscador.value.trim());
+        let visibles = 0;
+        botonesDeProducto.forEach(boton => {
+            const deLaCategoria = !categoriaElegida || boton.dataset.categoriaProducto === categoriaElegida;
+            const coincide = simplificar(boton.dataset.nombre).includes(texto);
+            const visible = texto ? coincide : deLaCategoria;
+            boton.classList.toggle('d-none', !visible);
+            visibles += visible;
+        });
+        document.getElementById('sinProductos').classList.toggle('d-none', visibles > 0);
+        botonesDeCategoria.forEach(boton => {
+            const elegida = boton.dataset.categoria === categoriaElegida;
+            boton.classList.toggle('btn-primary', elegida);
+            boton.classList.toggle('btn-outline-secondary', !elegida);
+        });
+    }
+
+    botonesDeCategoria.forEach(boton => boton.addEventListener('click', () => {
+        categoriaElegida = boton.dataset.categoria;
+        sessionStorage.setItem(claveCategoria, categoriaElegida);
+        buscador.value = '';
+        mostrarProductos();
+    }));
+    buscador.addEventListener('input', mostrarProductos);
+
+    document.querySelector('#cargaRapida form').addEventListener('submit', () => {
+        const grilla = document.querySelector('.grilla-de-productos');
+        const distanciaAlPanel = document.getElementById('cargaRapida').getBoundingClientRect().top;
+        sessionStorage.setItem(clavePosicion, JSON.stringify([distanciaAlPanel, grilla.scrollTop]));
+    });
+
+    mostrarProductos();
+    const posicion = JSON.parse(sessionStorage.getItem(clavePosicion) || 'null');
+    sessionStorage.removeItem(clavePosicion);
+    if (posicion) {
+        const [distanciaAlPanel, desplazamiento] = posicion;
+        window.scrollBy(0, document.getElementById('cargaRapida').getBoundingClientRect().top - distanciaAlPanel);
+        document.querySelector('.grilla-de-productos').scrollTop = desplazamiento;
+    }
+})();
+</script>
+{% endif %}
+{% endblock %}
 
 {% block content %}
 <div class="card mb-3">
     <div class="card-header">
-        Pedido #{{ pedido.id }} — {{ pedido.tipo }}
+        Pedido #{{ pedido.id }} — {{ pedido.get_tipo_display }}
         {% if not pedido.abierto %}<span class="badge bg-secondary ms-2">{{ pedido.get_estado_display }}</span>{% endif %}
         {% if pedido.mesa %} — Mesa {{ pedido.mesa.numero }}{% endif %}
         {% if pedido.cliente %}
@@ -43,6 +135,7 @@
     <div class="card-body">
 
         {% if detalles %}
+        <div class="table-responsive">
         <table class="table">
             <thead>
                 <tr>
@@ -61,10 +154,10 @@
                         {% if d.promocion %}<span class="badge bg-warning text-dark ms-1">🏷️ {{ d.promocion.nombre }}</span>{% endif %}
                     </td>
                     <td>{{ d.cantidad }}</td>
-                    <td>{{ d.precio_unitario }}</td>
+                    <td>${{ d.precio_unitario|floatformat:"2g" }}</td>
                     <td>
-                        {{ d.subtotal }}
-                        {% if d.descuento %}<div class="small text-success">−{{ d.descuento }} de descuento</div>{% endif %}
+                        ${{ d.subtotal|floatformat:"2g" }}
+                        {% if d.descuento %}<div class="small text-success">−${{ d.descuento|floatformat:"2g" }} de descuento</div>{% endif %}
                     </td>
                     <td>
                         {% if pedido.abierto %}
@@ -80,14 +173,15 @@
                 {% endfor %}
             </tbody>
         </table>
+        </div>
         {% else %}
         <p>Todavía no se cargaron productos en este pedido.</p>
         {% endif %}
 
         {% if pedido.total_descuentos %}
-        <div class="text-success">Descuentos por promociones: −{{ pedido.total_descuentos }}</div>
+        <div class="text-success">Descuentos por promociones: −${{ pedido.total_descuentos|floatformat:"2g" }}</div>
         {% endif %}
-        <h5>Total: {{ pedido.total }}</h5>
+        <h5>Total: ${{ pedido.total|default_if_none:0|floatformat:"2g" }}</h5>
 
         <div class="d-flex gap-2 flex-wrap mt-3">
             <a href="{% url 'ticket_impreso' pedido.id %}" class="btn btn-outline-dark">
@@ -109,6 +203,53 @@
     </div>
 </div>
 
+{% if mensaje_error %}
+    <div class="alert alert-danger">{{ mensaje_error }}</div>
+{% endif %}
+
+{% if pedido.abierto %}
+<div class="card mb-3">
+    <div class="card-header">Agregar producto</div>
+    <div class="card-body" id="cargaRapida">
+        <div class="d-flex flex-wrap gap-2 mb-2">
+            <button type="button" class="btn btn-sm btn-primary" data-categoria="">Todas</button>
+            {% for categoria in categorias %}
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-categoria="{{ categoria.id }}">{{ categoria.icono }} {{ categoria.nombre }}</button>
+            {% endfor %}
+        </div>
+        <input type="search" id="buscarProducto" class="form-control mb-2" placeholder="Buscar producto" aria-label="Buscar producto">
+
+        <form method="post">
+            {% csrf_token %}
+            <button type="submit" disabled hidden></button>
+            <div class="d-flex align-items-center gap-2 mb-3">
+                <label for="{{ formulario_pedido.cantidad.id_for_label }}" class="form-label mb-0">Cantidad</label>
+                <div style="width: 90px;">{{ formulario_pedido.cantidad }}</div>
+                <span class="small text-muted">y tocá el producto</span>
+            </div>
+            {% for campo in formulario_pedido %}
+                {% if campo.errors %}<div class="text-danger small mb-2">{{ campo.label }}: {{ campo.errors|join:", " }}</div>{% endif %}
+            {% endfor %}
+            <div class="grilla-de-productos">
+                {% for fila in productos_para_cargar %}
+                <button type="submit" name="producto" value="{{ fila.producto.id }}" class="boton-producto"
+                        data-nombre="{{ fila.producto.nombre }}" data-categoria-producto="{{ fila.producto.categoria_id|default_if_none:"" }}"
+                        {% if fila.agotado %}disabled{% endif %}>
+                    <span class="fw-semibold">{{ fila.producto.categoria.icono }} {{ fila.producto.nombre }}</span>
+                    {% if fila.promocion %}<span class="badge bg-warning text-dark">🏷️ {{ fila.promocion.nombre }}</span>{% endif %}
+                    <span class="d-flex justify-content-between gap-2 mt-auto w-100">
+                        <span>${{ fila.producto.precio|floatformat:"0g" }}</span>
+                        <span class="small text-{{ fila.color_del_stock }}">{% if fila.agotado %}Agotado{% else %}Quedan {{ fila.producto.stock }}{% endif %}</span>
+                    </span>
+                </button>
+                {% endfor %}
+            </div>
+            <p id="sinProductos" class="text-muted text-center my-3 d-none">No hay productos para mostrar.</p>
+        </form>
+    </div>
+</div>
+
+{% endif %}
 <div class="card mb-3 {% if pedido.observaciones %}border-warning{% endif %}">
     <div class="card-header bg-white">📝 Observaciones</div>
     <div class="card-body">
@@ -124,32 +265,7 @@
     </div>
 </div>
 
-{% if mensaje_error %}
-    <div class="alert alert-danger">{{ mensaje_error }}</div>
-{% endif %}
-
 {% if pedido.abierto %}
-<div class="card mb-3">
-    <div class="card-header">Agregar producto</div>
-    <div class="card-body">
-        <form method="post">
-            {% csrf_token %}
-            {% for campo in formulario_pedido %}
-            <div class="mb-3">
-                <label for="{{ campo.id_for_label }}" class="form-label">{{ campo.label }}</label>
-                {{ campo }}
-                {% if campo.errors %}
-                    <div class="text-danger small">{{ campo.errors }}</div>
-                {% endif %}
-            </div>
-            {% endfor %}
-            <input class="btn btn-primary" type="submit" value="Agregar al pedido" />
-        </form>
-    </div>
-</div>
-
-
-
 <div class="card mb-3 border-success" id="cobrar">
     <div class="card-header">Cobrar y entregar</div>
     <div class="card-body">
@@ -161,7 +277,7 @@
                 {{ formulario_cobro.medio_de_pago }}
             </div>
             <div class="col-md-auto">
-                <button type="submit" class="btn btn-success">Cobrar ${{ pedido.total|default_if_none:"0" }}</button>
+                <button type="submit" class="btn btn-success" {% if not detalles %}disabled{% endif %}>Cobrar ${{ pedido.total|default_if_none:0|floatformat:"2g" }}</button>
             </div>
         </form>
         {% else %}
@@ -181,7 +297,7 @@
 {% with cobro=pedido.movimientoscaja_set.first %}
 {% if cobro %}
 <div class="alert alert-success">
-    Cobrado ${{ cobro.monto }} con {{ cobro.get_medio_de_pago_display|lower }} el {{ cobro.fecha_movimiento|date:"d/m H:i" }}
+    Cobrado ${{ cobro.monto|floatformat:"2g" }} con {{ cobro.get_medio_de_pago_display|lower }} el {{ cobro.fecha_movimiento|date:"d/m H:i" }}
     (<a href="{% url 'caja_detalle' cobro.caja_id %}">{{ cobro.caja }}</a>).
 </div>
 {% endif %}

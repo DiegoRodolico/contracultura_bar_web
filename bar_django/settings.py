@@ -11,8 +11,10 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 """
 
 import os
+import sys
 from pathlib import Path
 
+from django.contrib.messages import constants as nivel_del_mensaje
 from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -51,6 +53,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.auth.middleware.LoginRequiredMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
+    'bar_web.backups.BackupDiarioMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
@@ -81,6 +84,10 @@ DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': BASE_DIR / 'db.sqlite3',
+        'OPTIONS': {
+            'transaction_mode': 'IMMEDIATE',
+            'timeout': 20,
+        },
     }
 }
 
@@ -129,3 +136,11 @@ STATICFILES_DIRS = [
     BASE_DIR / "static",  
 ]
 
+BACKUP_AUTOMATICO = 'test' not in sys.argv
+CARPETA_DE_BACKUPS = BASE_DIR / 'backups'
+CARPETA_EXTRA_DE_BACKUPS = os.environ.get('CARPETA_EXTRA_DE_BACKUPS', '').strip()
+CANTIDAD_DE_BACKUPS = 60
+
+MESSAGE_TAGS = {
+    nivel_del_mensaje.ERROR: 'danger',
+}

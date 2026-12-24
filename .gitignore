@@ -1,8 +1,10 @@
 venv/
 __pycache__/
 *.pyc
-db.sqlite3
+db*.sqlite3
+db.sqlite3-journal
 *.bak
+backups/
 .env
 bar_web/management/commands/seed_demo.py
 bar_web/management/commands/seed_pedidos_demo.py 

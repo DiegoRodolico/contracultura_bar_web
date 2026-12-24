@@ -4,10 +4,26 @@
 
 {% block header %}Reponer stock{% endblock %}
 
+{% block extra_css %}
+<style>
+    .titulo-ordenable {
+        color: inherit;
+        text-decoration: none;
+    }
+    .titulo-ordenable:hover {
+        color: #0d6efd;
+    }
+    .titulo-ordenable .flecha {
+        font-size: 0.75em;
+        opacity: 0.6;
+    }
+</style>
+{% endblock %}
+
 {% block content %}
 <div class="container-fluid">
 
-    <div class="d-flex justify-content-between align-items-center mb-3">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
         <div>
             <h4 class="mb-0">Reponer stock</h4>
             <small class="text-muted">
@@ -24,13 +40,13 @@
     <ul class="nav nav-pills mb-3">
         <li class="nav-item">
             <a class="nav-link {% if modo == 'criticos' %}active{% endif %}"
-               href="{% url 'reponer' %}?modo=criticos">
+               href="{% url 'reponer' %}?modo=criticos&categoria={{ categoria_id }}&q={{ q|urlencode }}{% if orden %}&orden={{ orden|urlencode }}&sentido={{ sentido|default:''|urlencode }}{% endif %}">
                 Críticos
             </a>
         </li>
         <li class="nav-item">
             <a class="nav-link {% if modo == 'todos' %}active{% endif %}"
-               href="{% url 'reponer' %}?modo=todos">
+               href="{% url 'reponer' %}?modo=todos&categoria={{ categoria_id }}&q={{ q|urlencode }}{% if orden %}&orden={{ orden|urlencode }}&sentido={{ sentido|default:''|urlencode }}{% endif %}">
                 Todos
             </a>
         </li>
@@ -40,6 +56,10 @@
         <div class="card-body">
             <form method="get" class="row g-2 align-items-end">
                 <input type="hidden" name="modo" value="{{ modo }}">
+                {% if orden %}
+                <input type="hidden" name="orden" value="{{ orden }}">
+                <input type="hidden" name="sentido" value="{{ sentido|default:"" }}">
+                {% endif %}
                 <div class="col-md-5">
                     <label class="form-label small text-muted mb-1">Buscar por nombre</label>
                     <input type="text" name="q" value="{{ q }}" class="form-control"
@@ -73,13 +93,12 @@
                 <table class="table table-hover mb-0 align-middle">
                     <thead class="table-light">
                         <tr>
-                            <th>Producto</th>
-                            <th>Categoría</th>
-                            <th class="text-end">Stock actual</th>
-                            <th class="text-end">Stock mínimo</th>
-                            <th class="text-end">Diferencia</th>
-                            <th class="text-end">Precio</th>
-                            <th>Nivel</th>
+                            {% for columna in columnas %}
+                            <th class="{{ columna.alineacion }}">
+                                <a href="{% url 'reponer' %}?modo={{ modo }}&categoria={{ categoria_id }}&q={{ q|urlencode }}&orden={{ columna.clave }}&sentido={{ columna.sentido_al_tocar }}"
+                                   class="titulo-ordenable" title="Ordenar por {{ columna.titulo|lower }}">{{ columna.titulo }} <span class="flecha">{{ columna.flecha|default:"↕" }}</span></a>
+                            </th>
+                            {% endfor %}
                             <th class="text-end">Acciones</th>
                         </tr>
                     </thead>
@@ -112,15 +131,9 @@
                                     <span class="text-muted small">OK</span>
                                 {% endif %}
                             </td>
-                            <td class="text-end">${{ p.precio }}</td>
+                            <td class="text-end">${{ p.precio|floatformat:"2g" }}</td>
                             <td>
-                                {% if p.nivel == 0 %}
-                                    <span class="badge bg-danger">Agotado</span>
-                                {% elif p.nivel == 1 %}
-                                    <span class="badge bg-warning text-dark">Crítico</span>
-                                {% else %}
-                                    <span class="badge bg-info">Bajo</span>
-                                {% endif %}
+                                <span class="badge bg-{{ p.nivel_color }}">{{ p.nivel_label }}</span>
                             </td>
                             <td class="text-end">
                                 {% url 'reponer_stock' p.id as reponer_url %}
@@ -145,7 +158,7 @@
     <div class="card shadow-sm">
         <div class="card-body text-center text-muted py-5">
             {% if modo == 'criticos' %}
-                <h5>Sin productos con stock crítico</h5>
+                <h5>Sin productos con stock crítico{% if categoria_id or q %} para este filtro{% endif %}</h5>
                 <p class="mb-0">Probá cambiando a "Todos" si querés reponer igualmente.</p>
             {% else %}
                 <h5>Sin resultados</h5>

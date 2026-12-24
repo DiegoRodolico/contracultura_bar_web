@@ -3,7 +3,7 @@
 {% block header %}{{ caja }}{% endblock %}
 
 {% block content %}
-<div class="d-flex justify-content-between align-items-center mb-3">
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
     <h4 class="mb-0">💰 {{ caja }} <span class="badge {% if caja.abierta %}bg-success{% else %}bg-secondary{% endif %} fs-6">{{ caja.get_estado_display }}</span></h4>
     <a href="{% url 'cajas_historial' %}" class="btn btn-outline-secondary">Volver</a>
 </div>

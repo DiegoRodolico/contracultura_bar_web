@@ -2,6 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from django import forms
+from django.db.models import Q
 from django.utils import timezone
 from .models import (
     Categorias, Clientes, DetallePedido, EstadoReserva, IconosCategoria, Pedidos, Mesas, Productos,
@@ -47,12 +48,16 @@ class iniciarPedidoForm(forms.ModelForm):
         self.fields['mesa'].queryset = Mesas.objects.all()
         self.fields['mesa'].required = False
         self.fields['cliente'].required = False
+        self.fields['cliente'].queryset = Clientes.objects.order_by('nombre')
+        self.fields['cliente'].empty_label = '— Sin cliente —'
 
     def clean_mesa(self):
         mesa = self.cleaned_data.get('mesa')
         tipo = self.cleaned_data.get('tipo')
         if tipo == 'MESA' and mesa is None:
             raise forms.ValidationError('Para un pedido de tipo MESA tenés que elegir una mesa.')
+        if tipo != 'MESA':
+            return None
         if mesa and mesa.estado != 'LIBRE':
             raise forms.ValidationError(f'La mesa {mesa.numero} no está libre ({mesa.get_estado_display()}).')
         return mesa
@@ -73,10 +78,16 @@ class pedidoForm(forms.ModelForm):
     class Meta:
         model = DetallePedido
         fields = ['producto', 'cantidad']
+        widgets = {
+            'producto': forms.Select(attrs={'class': 'form-select'}),
+            'cantidad': forms.NumberInput(attrs={'class': 'form-control', 'min': '1'}),
+        }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields['producto'].queryset = Productos.objects.filter(activo=True).order_by('nombre')
+        self.fields['producto'].empty_label = 'Elegí un producto'
+        self.fields['cantidad'].initial = 1
 
     def clean_cantidad(self):
         cantidad = self.cleaned_data['cantidad']
@@ -88,6 +99,9 @@ class editarDetalleForm(forms.ModelForm):
     class Meta:
         model = DetallePedido
         fields = ['cantidad']
+        widgets = {
+            'cantidad': forms.NumberInput(attrs={'class': 'form-control', 'min': '1', 'autofocus': True}),
+        }
 
     def clean_cantidad(self):
         cantidad = self.cleaned_data['cantidad']
@@ -246,6 +260,12 @@ class ajusteStockForm(forms.Form):
         label='Motivo',
         widget=forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ej: se rompieron 2 botellas'}),
     )
+
+    def clean(self):
+        datos = super().clean()
+        if datos.get('tipo') == TipoMovimiento.PERDIDA and datos.get('cantidad') == 0:
+            self.add_error('cantidad', 'Poné cuántas unidades se perdieron.')
+        return datos
 
 
 class filtroHistorialForm(forms.Form):
@@ -481,10 +501,21 @@ class promocionForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields['categorias'].queryset = Categorias.objects.order_by('nombre')
-        self.fields['productos'].queryset = Productos.objects.filter(activo=True).order_by('categoria__nombre', 'nombre')
+        self.fields['productos'].queryset = Productos.objects.filter(
+            Q(activo=True) | Q(id__in=self.productos_ya_elegidos())
+        ).order_by('categoria__nombre', 'nombre')
         self.initial['dias'] = sorted(self.instance.dias_elegidos)
         self.initial['hora_desde'] = f'{self.instance.hora_desde:%H:%M}' if self.instance.hora_desde else '18:00'
         self.initial['hora_hasta'] = f'{self.instance.hora_hasta:%H:%M}' if self.instance.hora_hasta else '21:00'
+
+    def productos_ya_elegidos(self):
+        return Promocion.productos.through.objects.filter(promocion_id=self.instance.pk).values('productos_id')
+
+    def clean_precio_fijo(self):
+        precio_fijo = self.cleaned_data['precio_fijo']
+        if precio_fijo is not None and precio_fijo < 0:
+            raise forms.ValidationError('No puede ser negativo.')
+        return precio_fijo
 
     def clean_dias(self):
         return ','.join(str(dia) for dia in sorted(self.cleaned_data['dias']))
