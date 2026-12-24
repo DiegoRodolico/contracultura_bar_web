@@ -1,5 +1,5 @@
 from datetime import timedelta
-from decimal import Decimal
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 
 from django.conf import settings
 from django.db import models, transaction
@@ -54,6 +54,41 @@ class PedidoSinProductos(ErrorDelBar):
 class MesaOcupada(ErrorDelBar):
     def __init__(self, mesa):
         super().__init__(f'La mesa {mesa.numero} todavía está ocupada: cobrá ese pedido o cambiá la mesa de la reserva.')
+
+
+class MesaNoDisponible(ErrorDelBar):
+    def __init__(self, mesa):
+        super().__init__(f'La mesa {mesa.numero} no está libre ({mesa.get_estado_display().lower()}).')
+
+
+class MismoPedido(ErrorDelBar):
+    def __init__(self, pedido):
+        super().__init__(f'El pedido #{pedido.id} no se puede juntar con sí mismo.')
+
+
+class MontoInvalido(ErrorDelBar):
+    def __init__(self):
+        super().__init__('El monto a cobrar tiene que ser mayor a cero y no puede superar lo que falta pagar.')
+
+
+class CuentaModificada(ErrorDelBar):
+    def __init__(self):
+        super().__init__('La cuenta cambió mientras la tenías abierta: revisá lo que falta pagar y volvé a cobrar.')
+
+
+class UnidadesYaPagadas(ErrorDelBar):
+    def __init__(self, detalle):
+        super().__init__(f'{detalle.producto} ya tiene {detalle.cantidad_pagada} pagado: devolvé los pagos para poder cambiarlo.')
+
+
+class PagosSuperanElTotal(ErrorDelBar):
+    def __init__(self, pedido):
+        super().__init__(f'El pedido #{pedido.id} ya tiene cobrado más que ese total: devolvé los pagos para poder cambiarlo.')
+
+
+class PedidoConPagos(ErrorDelBar):
+    def __init__(self, pedido):
+        super().__init__(f'El pedido #{pedido.id} ya tiene pagos: devolvelos antes de cancelarlo.')
 
 
 class PromocionEnUso(ErrorDelBar):
@@ -155,8 +190,12 @@ class Cajas(models.Model):
             descripcion=descripcion, usuario=usuario, pedido=pedido,
         )
 
-    def cobrar_pedido(self, pedido, medio_de_pago, usuario=None):
-        return self._registrar(TipoMovimientoCaja.VENTA, pedido.total, medio_de_pago, f'Pedido #{pedido.id}', usuario, pedido)
+    def cobrar_pedido(self, pedido, monto, medio_de_pago, usuario=None):
+        return self._registrar(TipoMovimientoCaja.VENTA, monto, medio_de_pago, f'Pedido #{pedido.id}', usuario, pedido)
+
+    def devolver_pago(self, pedido, monto, medio_de_pago, usuario=None):
+        descripcion = f'Devolución del pedido #{pedido.id}'
+        return self._registrar(TipoMovimientoCaja.VENTA, -monto, medio_de_pago, descripcion, usuario, pedido)
 
     def registrar_ingreso(self, monto, medio_de_pago, descripcion, usuario=None):
         return self._registrar(TipoMovimientoCaja.INGRESO, monto, medio_de_pago, descripcion, usuario)
@@ -256,6 +295,8 @@ SIGUIENTE_ESTADO = {
     EstadoPedido.PENDIENTE: EstadoPedido.PREPARANDO,
     EstadoPedido.PREPARANDO: EstadoPedido.LISTO,
 }
+
+ORDEN_DE_PREPARACION = [EstadoPedido.PENDIENTE, EstadoPedido.PREPARANDO, EstadoPedido.LISTO]
 
 
 class TipoMovimiento(models.TextChoices):
@@ -405,6 +446,8 @@ class Pedidos(models.Model):
 
     def recalcular_total(self):
         self.total = self.detallepedido_set.aggregate(suma=Sum('subtotal'))['suma'] or 0
+        if self.falta_pagar < 0:
+            raise PagosSuperanElTotal(self)
         self.save()
 
     @transaction.atomic
@@ -457,8 +500,28 @@ class Pedidos(models.Model):
         return self.detallepedido_set.aggregate(suma=Sum('descuento'))['suma'] or 0
 
     @property
-    def cobro(self):
-        return self.movimientoscaja_set.filter(tipo=TipoMovimientoCaja.VENTA).first()
+    def pagos(self):
+        return self.movimientoscaja_set.filter(tipo=TipoMovimientoCaja.VENTA).order_by('fecha_movimiento', 'id')
+
+    @property
+    def pagado(self):
+        return self.pagos.aggregate(suma=Sum('monto'))['suma'] or Decimal(0)
+
+    def pagado_por_medio(self):
+        return list(
+            self.pagos.order_by('medio_de_pago').values_list('medio_de_pago').annotate(suma=Sum('monto')).filter(suma__gt=0)
+        )
+
+    def resumen_de_pagos(self):
+        return [(MedioDePago(medio_de_pago).label, monto) for medio_de_pago, monto in self.pagado_por_medio()]
+
+    @property
+    def falta_pagar(self):
+        return (self.total or 0) - self.pagado
+
+    def monto_por_persona(self, personas):
+        parte = (self.falta_pagar / personas).to_integral_value(ROUND_CEILING)
+        return min(parte, self.falta_pagar)
 
     @property
     def unidades_sin_comandar(self):
@@ -478,18 +541,96 @@ class Pedidos(models.Model):
         self.detallepedido_set.update(cantidad_comandada=F('cantidad'))
         return lineas_nuevas
 
-    @transaction.atomic
-    def cobrar(self, medio_de_pago, usuario=None):
+    def _caja_para_cobrar(self):
         caja = Cajas.caja_abierta()
         self.verificar_abierto()
         if not self.detallepedido_set.exists():
             raise PedidoSinProductos(self)
+        return caja
+
+    def verificar_lo_que_falta(self, falta_en_pantalla):
+        self.verificar_abierto()
+        if falta_en_pantalla != self.falta_pagar:
+            raise CuentaModificada()
+
+    @transaction.atomic
+    def cobrar(self, medio_de_pago, usuario=None):
+        caja = self._caja_para_cobrar()
+        if self.falta_pagar or not self.pagos.exists():
+            caja.cobrar_pedido(self, self.falta_pagar, medio_de_pago, usuario)
         self.entregar()
-        caja.cobrar_pedido(self, medio_de_pago, usuario)
+
+    @transaction.atomic
+    def cobrar_monto(self, monto, medio_de_pago, usuario=None):
+        caja = self._caja_para_cobrar()
+        if not 0 < monto <= self.falta_pagar:
+            raise MontoInvalido()
+        caja.cobrar_pedido(self, monto, medio_de_pago, usuario)
+        if not self.falta_pagar:
+            self.entregar()
+
+    @transaction.atomic
+    def cobrar_parte_igual(self, personas, medio_de_pago, usuario=None):
+        self.verificar_abierto()
+        self.cobrar_monto(self.monto_por_persona(personas), medio_de_pago, usuario)
+
+    @transaction.atomic
+    def cobrar_consumo(self, unidades_por_detalle, medio_de_pago, usuario=None):
+        self.verificar_abierto()
+        monto = sum(
+            self.detallepedido_set.get(id=detalle_id).pagar_unidades(unidades)
+            for detalle_id, unidades in unidades_por_detalle.items()
+        )
+        self.cobrar_monto(min(monto, self.falta_pagar), medio_de_pago, usuario)
+
+    @transaction.atomic
+    def devolver_pagos(self, usuario=None):
+        caja = self._caja_para_cobrar()
+        for medio_de_pago, monto in self.pagado_por_medio():
+            caja.devolver_pago(self, monto, medio_de_pago, usuario)
+        self.detallepedido_set.update(cantidad_pagada=0)
+
+    @transaction.atomic
+    def cambiar_de_mesa(self, mesa_nueva):
+        self.verificar_abierto()
+        mesa_nueva.refresh_from_db()
+        if mesa_nueva.estado != EstadoMesa.LIBRE:
+            raise MesaNoDisponible(mesa_nueva)
+        if self.mesa:
+            self.mesa.liberar()
+        mesa_nueva.ocupar()
+        self.mesa = mesa_nueva
+        self.tipo = TipoPedido.MESA
+        self.save()
+
+    @transaction.atomic
+    def juntar_con(self, pedido_destino):
+        if self == pedido_destino:
+            raise MismoPedido(self)
+        self.verificar_abierto()
+        pedido_destino.verificar_abierto()
+
+        self.detallepedido_set.update(pedido=pedido_destino)
+        self.movimientoscaja_set.update(pedido=pedido_destino)
+        self.movimientosinventario_set.update(pedido=pedido_destino)
+
+        pedido_destino.estado = min(self.estado, pedido_destino.estado, key=ORDEN_DE_PREPARACION.index)
+        pedido_destino.cliente = pedido_destino.cliente or self.cliente
+        observaciones = [pedido_destino.observaciones, self.observaciones]
+        pedido_destino.observaciones = '\n'.join(texto for texto in observaciones if texto)
+        pedido_destino.recalcular_total()
+
+        self.total = 0
+        self.observaciones = f'Se juntó con el pedido #{pedido_destino.id}.'
+        self._finalizar(EstadoPedido.CANCELADO)
+        if pedido_destino.mesa:
+            pedido_destino.mesa.ocupar()
 
     @transaction.atomic
     def cancelar(self):
         self.verificar_abierto()
+        if self.pagado:
+            raise PedidoConPagos(self)
         for detalle in self.detallepedido_set.filter(producto__isnull=False).select_related('producto'):
             detalle.producto.devolver_stock(detalle.cantidad, pedido=self)
         self._finalizar(EstadoPedido.CANCELADO)
@@ -657,6 +798,7 @@ class DetallePedido(models.Model):
     producto = models.ForeignKey(Productos, models.PROTECT, blank=True, null=True)
     cantidad = models.IntegerField()
     cantidad_comandada = models.IntegerField(default=0)
+    cantidad_pagada = models.IntegerField(default=0)
     precio_unitario = models.DecimalField(max_digits=10, decimal_places=2)
     costo_unitario = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     promocion = models.ForeignKey(Promocion, models.SET_NULL, blank=True, null=True)
@@ -672,10 +814,38 @@ class DetallePedido(models.Model):
         self.descuento = self.promocion.descuento_para(self.precio_unitario, self.cantidad) if self.promocion else 0
         self.subtotal = self.precio_unitario * self.cantidad - self.descuento
 
+    @property
+    def cantidad_sin_pagar(self):
+        return self.cantidad - self.cantidad_pagada
+
+    @property
+    def se_puede_restar(self):
+        return self.cantidad > max(self.cantidad_pagada, 1)
+
+    def importe_de(self, unidades):
+        return (self.subtotal * unidades / self.cantidad).quantize(Decimal('0.01'), ROUND_HALF_UP)
+
+    @transaction.atomic
+    def pagar_unidades(self, unidades):
+        self.refresh_from_db()
+        if unidades > self.cantidad_sin_pagar:
+            raise CuentaModificada()
+        importe_ya_pagado = self.importe_de(self.cantidad_pagada)
+        self.cantidad_pagada += unidades
+        self.save()
+        return self.importe_de(self.cantidad_pagada) - importe_ya_pagado
+
+    @transaction.atomic
+    def restar_una(self):
+        self.refresh_from_db()
+        self.cambiar_cantidad(max(self.cantidad - 1, 1))
+
     @transaction.atomic
     def cambiar_cantidad(self, cantidad_nueva):
         self.refresh_from_db()
         self.pedido.verificar_abierto()
+        if cantidad_nueva < self.cantidad_pagada:
+            raise UnidadesYaPagadas(self)
         diferencia = cantidad_nueva - self.cantidad
 
         mover_stock = {True: self.producto.descontar_stock, False: self.producto.devolver_stock}[diferencia > 0]
@@ -691,6 +861,8 @@ class DetallePedido(models.Model):
     def quitar(self):
         self.refresh_from_db()
         self.pedido.verificar_abierto()
+        if self.cantidad_pagada:
+            raise UnidadesYaPagadas(self)
         if self.producto:
             self.producto.devolver_stock(self.cantidad, pedido=self.pedido)
         self.delete()
@@ -713,6 +885,10 @@ class MovimientosCaja(models.Model):
 
     def __str__(self):
         return f'{self.get_tipo_display()} ${self.monto} ({self.get_medio_de_pago_display()})'
+
+    @property
+    def monto_absoluto(self):
+        return abs(self.monto)
 
 
 class MovimientosInventario(models.Model):

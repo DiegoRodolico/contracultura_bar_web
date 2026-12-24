@@ -2,12 +2,12 @@ from datetime import datetime
 from decimal import Decimal
 
 from django import forms
-from django.db.models import Q
+from django.db.models import Q, TextChoices
 from django.utils import timezone
 from .models import (
     Categorias, Clientes, DetallePedido, EstadoReserva, IconosCategoria, Pedidos, Mesas, Productos,
     Reservas, TipoMovimiento, MedioDePago, TipoMovimientoCaja, Configuracion, Promocion, TipoPromocion,
-    DiaDeLaSemana,
+    DiaDeLaSemana, EstadoMesa, ESTADOS_ABIERTOS,
 )
 
 
@@ -358,12 +358,115 @@ class aperturaCajaForm(forms.Form):
     )
 
 
+class FormaDeCobro(TextChoices):
+    TODO = 'TODO', 'Todo junto'
+    PARTES = 'PARTES', 'Partes iguales'
+    CONSUMO = 'CONSUMO', 'Lo que consumió'
+    MONTO = 'MONTO', 'Otro monto'
+
+
 class cobroForm(forms.Form):
     medio_de_pago = forms.ChoiceField(
         choices=MedioDePago.choices,
         label='Medio de pago',
         widget=forms.Select(attrs={'class': 'form-select'}),
     )
+    forma = forms.ChoiceField(choices=FormaDeCobro.choices, required=False)
+    personas = forms.IntegerField(
+        min_value=1,
+        max_value=100,
+        required=False,
+        label='¿Cuántas personas faltan pagar?',
+        widget=forms.NumberInput(attrs={'class': 'form-control'}),
+    )
+    monto = forms.DecimalField(
+        min_value=Decimal('0.01'),
+        max_digits=10,
+        decimal_places=2,
+        required=False,
+        label='Monto',
+        widget=forms.NumberInput(attrs={'class': 'form-control'}),
+    )
+    falta_en_pantalla = forms.DecimalField(required=False, widget=forms.HiddenInput())
+
+    CAMPO_OBLIGATORIO = {
+        FormaDeCobro.PARTES: 'personas',
+        FormaDeCobro.MONTO: 'monto',
+    }
+
+    def __init__(self, *args, pedido, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.detalles = [detalle for detalle in pedido.detallepedido_set.select_related('producto') if detalle.cantidad_sin_pagar]
+        for detalle in self.detalles:
+            self.fields[f'unidades_{detalle.id}'] = forms.IntegerField(
+                min_value=0,
+                max_value=detalle.cantidad_sin_pagar,
+                required=False,
+                initial=0,
+                label=detalle.producto.nombre,
+                widget=forms.NumberInput(attrs={
+                    'class': 'form-control unidades-a-pagar',
+                    'aria-label': f'Unidades de {detalle.producto.nombre} que paga',
+                    'data-subtotal': str(detalle.subtotal),
+                    'data-cantidad': detalle.cantidad,
+                    'data-pagadas': detalle.cantidad_pagada,
+                }),
+            )
+
+    @property
+    def productos_sin_pagar(self):
+        return [(detalle, self[f'unidades_{detalle.id}']) for detalle in self.detalles]
+
+    @property
+    def unidades_por_detalle(self):
+        unidades_elegidas = {detalle.id: self.cleaned_data.get(f'unidades_{detalle.id}') for detalle in self.detalles}
+        return {detalle_id: unidades for detalle_id, unidades in unidades_elegidas.items() if unidades}
+
+    def clean_forma(self):
+        return self.cleaned_data['forma'] or FormaDeCobro.TODO
+
+    def clean(self):
+        datos = super().clean()
+        campo_obligatorio = self.CAMPO_OBLIGATORIO.get(datos.get('forma'))
+        if campo_obligatorio and not self.errors and datos.get(campo_obligatorio) is None:
+            self.add_error(campo_obligatorio, 'Completá este dato para cobrar.')
+        if datos.get('forma') == FormaDeCobro.CONSUMO and not self.errors and not self.unidades_por_detalle:
+            raise forms.ValidationError('Elegí qué productos paga.')
+        return datos
+
+    @property
+    def primer_error(self):
+        return next(iter(self.errors.values()))[0]
+
+
+class cambioDeMesaForm(forms.Form):
+    mesa = forms.ModelChoiceField(
+        queryset=Mesas.objects.filter(estado=EstadoMesa.LIBRE).order_by('numero'),
+        label='Pasar a una mesa libre',
+        empty_label='Elegí la mesa',
+        widget=forms.Select(attrs={'class': 'form-select'}),
+    )
+
+
+class opcionDePedido(forms.ModelChoiceField):
+    def label_from_instance(self, pedido):
+        lugar = f'Mesa {pedido.mesa.numero}' if pedido.mesa else pedido.get_tipo_display()
+        return f'{lugar} — pedido #{pedido.id}'
+
+
+class juntarPedidosForm(forms.Form):
+    pedido_destino = opcionDePedido(
+        queryset=Pedidos.objects.none(),
+        label='Juntar con otro pedido',
+        empty_label='Elegí el pedido',
+        widget=forms.Select(attrs={'class': 'form-select'}),
+    )
+
+    def __init__(self, *args, pedido, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['pedido_destino'].queryset = Pedidos.objects.filter(
+            estado__in=ESTADOS_ABIERTOS,
+        ).exclude(id=pedido.id).select_related('mesa').order_by('mesa__numero', 'id')
 
 
 class movimientoCajaForm(forms.Form):

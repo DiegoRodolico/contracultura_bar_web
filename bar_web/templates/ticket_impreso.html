@@ -38,10 +38,14 @@
 <div class="fila"><span>Descuentos</span><span class="monto">-${{ pedido.total_descuentos|floatformat:"2g" }}</span></div>
 {% endif %}
 <div class="fila grande"><span>TOTAL</span><span class="monto">${{ pedido.total|default_if_none:0|floatformat:"2g" }}</span></div>
-{% if cobro %}
-<div class="fila"><span>Pagó con</span><span>{{ cobro.get_medio_de_pago_display }}</span></div>
-<div class="chico">{{ cobro.fecha_movimiento|date:"d/m/Y H:i" }}</div>
-{% elif pedido.abierto %}
+{% for medio_de_pago, monto in pagos %}
+<div class="fila"><span>Pagó con {{ medio_de_pago }}</span><span class="monto">${{ monto|floatformat:"2g" }}</span></div>
+{% endfor %}
+{% if pagos and pedido.fecha_cierre %}<div class="chico">{{ pedido.fecha_cierre|date:"d/m/Y H:i" }}</div>{% endif %}
+{% if pagos and pedido.abierto %}
+<div class="fila grande"><span>FALTA</span><span class="monto">${{ pedido.falta_pagar|floatformat:"2g" }}</span></div>
+{% endif %}
+{% if pedido.abierto and pedido.falta_pagar %}
 <div class="centrado">*** CUENTA - TODAVÍA SIN COBRAR ***</div>
 {% endif %}
 <div class="linea"></div>

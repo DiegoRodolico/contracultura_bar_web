@@ -1,9 +1,13 @@
 {% extends "base.html" %}
+{% load l10n %}
 
 {% block header %}Pedido #{{ pedido.id }}{% endblock %}
 
 {% block extra_css %}
 <style>
+    :root {
+        scroll-behavior: auto;
+    }
     .grilla-de-productos {
         display: grid;
         grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
@@ -79,11 +83,11 @@
     }));
     buscador.addEventListener('input', mostrarProductos);
 
-    document.querySelector('#cargaRapida form').addEventListener('submit', () => {
+    document.querySelectorAll('#cargaRapida form, .cambiar-unidades').forEach(formulario => formulario.addEventListener('submit', () => {
         const grilla = document.querySelector('.grilla-de-productos');
         const distanciaAlPanel = document.getElementById('cargaRapida').getBoundingClientRect().top;
         sessionStorage.setItem(clavePosicion, JSON.stringify([distanciaAlPanel, grilla.scrollTop]));
-    });
+    }));
 
     mostrarProductos();
     const posicion = JSON.parse(sessionStorage.getItem(clavePosicion) || 'null');
@@ -93,6 +97,44 @@
         window.scrollBy(0, document.getElementById('cargaRapida').getBoundingClientRect().top - distanciaAlPanel);
         document.querySelector('.grilla-de-productos').scrollTop = desplazamiento;
     }
+})();
+
+(function() {
+    const formulario = document.getElementById('formularioCobro');
+    if (!formulario) return;
+    const boton = document.getElementById('botonCobrar');
+    const sinProductos = boton.disabled;
+    const falta = Math.round(formulario.dataset.falta * 100);
+
+    function importeDeUnidades(campo) {
+        const subtotal = Math.round(campo.dataset.subtotal * 100);
+        const pagadas = Number(campo.dataset.pagadas);
+        const importeDe = unidades => Math.round(subtotal * unidades / campo.dataset.cantidad);
+        return importeDe(pagadas + Number(campo.value)) - importeDe(pagadas);
+    }
+
+    const calcularMonto = {
+        TODO: () => falta,
+        PARTES: () => Math.min(Math.ceil(falta / Math.max(formulario.personas.value, 1) / 100) * 100, falta),
+        CONSUMO: () => Math.min([...formulario.querySelectorAll('.unidades-a-pagar')].reduce((suma, campo) => suma + importeDeUnidades(campo), 0), falta),
+        MONTO: () => Math.round(formulario.monto.value * 100),
+    };
+
+    function actualizarCobro() {
+        const forma = formulario.forma.value || 'TODO';
+        formulario.querySelectorAll('[data-forma]').forEach(seccion => {
+            const elegida = seccion.dataset.forma === forma;
+            seccion.classList.toggle('d-none', !elegida);
+            seccion.querySelectorAll('input').forEach(campo => campo.disabled = !elegida);
+        });
+        const monto = calcularMonto[forma]();
+        boton.textContent = 'Cobrar $' + (monto / 100).toLocaleString('es-AR', {minimumFractionDigits: 2});
+        boton.disabled = sinProductos || (forma !== 'TODO' && monto <= 0);
+    }
+
+    formulario.addEventListener('input', actualizarCobro);
+    window.addEventListener('pageshow', actualizarCobro);
+    actualizarCobro();
 })();
 </script>
 {% endif %}
@@ -153,7 +195,19 @@
                         {{ d.producto.nombre }}
                         {% if d.promocion %}<span class="badge bg-warning text-dark ms-1">🏷️ {{ d.promocion.nombre }}</span>{% endif %}
                     </td>
-                    <td>{{ d.cantidad }}</td>
+                    <td>
+                        {% if pedido.abierto and d.producto %}
+                        <form method="post" action="{% url 'cambiar_unidades' d.id %}" class="d-inline-flex align-items-center gap-2 cambiar-unidades">
+                            {% csrf_token %}
+                            <button type="submit" name="accion" value="restar" class="btn btn-sm btn-outline-secondary" aria-label="Quitar uno de {{ d.producto.nombre }}" {% if not d.se_puede_restar %}disabled{% endif %}>−</button>
+                            <span class="fw-semibold">{{ d.cantidad }}</span>
+                            <button type="submit" name="accion" value="sumar" class="btn btn-sm btn-outline-secondary" aria-label="Agregar uno de {{ d.producto.nombre }}">+</button>
+                        </form>
+                        {% else %}
+                        {{ d.cantidad }}
+                        {% endif %}
+                        {% if pedido.abierto and d.cantidad_pagada %}<div class="small text-success">Pagado: {{ d.cantidad_pagada }}</div>{% endif %}
+                    </td>
                     <td>${{ d.precio_unitario|floatformat:"2g" }}</td>
                     <td>
                         ${{ d.subtotal|floatformat:"2g" }}
@@ -265,26 +319,116 @@
     </div>
 </div>
 
+{% if pagos %}
+<div class="card mb-3" id="pagos">
+    <div class="card-header">Pagos</div>
+    <div class="card-body">
+        {% for pago in pagos %}
+        <div class="d-flex justify-content-between gap-2 border-bottom py-1">
+            <span>
+                {{ pago.fecha_movimiento|date:"d/m H:i" }} · {{ pago.get_medio_de_pago_display }}
+                {% if pago.monto < 0 %}(devolución){% endif %}
+                <a class="small" href="{% url 'caja_detalle' pago.caja_id %}">{{ pago.caja }}</a>
+            </span>
+            <span class="fw-semibold {% if pago.monto < 0 %}text-danger{% endif %}">{% if pago.monto < 0 %}−{% endif %}${{ pago.monto_absoluto|floatformat:"2g" }}</span>
+        </div>
+        {% endfor %}
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-2">
+            <strong>Pagado: ${{ pedido.pagado|floatformat:"2g" }}{% if pedido.abierto %} — Falta: ${{ pedido.falta_pagar|floatformat:"2g" }}{% endif %}</strong>
+            {% if pedido.abierto and pedido.pagado %}
+            <form method="post" action="{% url 'devolver_pagos' pedido.id %}"
+                  onsubmit="return confirm('¿Devolver todos los pagos de este pedido? La plata sale de la caja.');">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-sm btn-outline-danger">Devolver los pagos</button>
+            </form>
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endif %}
 {% if pedido.abierto %}
 <div class="card mb-3 border-success" id="cobrar">
     <div class="card-header">Cobrar y entregar</div>
     <div class="card-body">
         {% if hay_caja_abierta %}
-        <form method="post" action="{% url 'cerrar_pedido' pedido.id %}" class="row g-2 align-items-end">
+        {% if pagos and not pedido.falta_pagar %}
+        <form method="post" action="{% url 'cerrar_pedido' pedido.id %}">
             {% csrf_token %}
-            <div class="col-md-5">
-                <label class="form-label">{{ formulario_cobro.medio_de_pago.label }}</label>
-                {{ formulario_cobro.medio_de_pago }}
+            <input type="hidden" name="medio_de_pago" value="EFECTIVO">
+            <button type="submit" class="btn btn-success">Ya está todo pago: entregar</button>
+        </form>
+        {% else %}
+        <form method="post" action="{% url 'cerrar_pedido' pedido.id %}" id="formularioCobro" data-falta="{{ pedido.falta_pagar|unlocalize }}">
+            {% csrf_token %}
+            {{ formulario_cobro.falta_en_pantalla }}
+            <div class="d-flex flex-wrap gap-2 mb-3" role="group" aria-label="Forma de cobro">
+                {% for valor, etiqueta in formas_de_cobro %}
+                <input type="radio" class="btn-check" name="forma" value="{{ valor }}" id="forma_{{ valor }}" autocomplete="off" {% if valor == forma_elegida %}checked{% endif %}>
+                <label class="btn btn-sm btn-outline-success" for="forma_{{ valor }}">{{ etiqueta }}</label>
+                {% endfor %}
             </div>
-            <div class="col-md-auto">
-                <button type="submit" class="btn btn-success" {% if not detalles %}disabled{% endif %}>Cobrar ${{ pedido.total|default_if_none:0|floatformat:"2g" }}</button>
+
+            <div data-forma="PARTES" class="mb-3 d-none">
+                <label class="form-label" for="{{ formulario_cobro.personas.id_for_label }}">{{ formulario_cobro.personas.label }}</label>
+                <div style="max-width: 120px;">{{ formulario_cobro.personas }}</div>
+            </div>
+
+            <div data-forma="CONSUMO" class="mb-3 d-none">
+                <div class="form-label">¿Qué paga esta persona?</div>
+                {% for detalle, campo in formulario_cobro.productos_sin_pagar %}
+                <div class="d-flex align-items-center gap-2 mb-2">
+                    <div style="width: 80px;">{{ campo }}</div>
+                    <span>de {{ detalle.cantidad_sin_pagar }} · {{ detalle.producto.nombre }}</span>
+                </div>
+                {% empty %}
+                <p class="text-muted mb-0">Todos los productos ya están pagos. Cobrá lo que falta con "Todo junto".</p>
+                {% endfor %}
+            </div>
+
+            <div data-forma="MONTO" class="mb-3 d-none">
+                <label class="form-label" for="{{ formulario_cobro.monto.id_for_label }}">{{ formulario_cobro.monto.label }}</label>
+                <div style="max-width: 200px;">{{ formulario_cobro.monto }}</div>
+            </div>
+
+            <div class="row g-2 align-items-end">
+                <div class="col-md-5">
+                    <label class="form-label" for="{{ formulario_cobro.medio_de_pago.id_for_label }}">{{ formulario_cobro.medio_de_pago.label }}</label>
+                    {{ formulario_cobro.medio_de_pago }}
+                </div>
+                <div class="col-md-auto">
+                    <button type="submit" id="botonCobrar" class="btn btn-success" {% if not detalles %}disabled{% endif %}>Cobrar ${{ pedido.falta_pagar|floatformat:"2g" }}</button>
+                </div>
             </div>
         </form>
+        {% endif %}
         {% else %}
         <div class="alert alert-warning mb-0">
             No hay una caja abierta: <a href="{% url 'caja' %}">abrí la caja</a> para poder cobrar.
         </div>
         {% endif %}
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-header">Cambiar de mesa</div>
+    <div class="card-body row g-3">
+        <form method="post" action="{% url 'cambiar_de_mesa' pedido.id %}" class="col-md-6">
+            {% csrf_token %}
+            <label class="form-label" for="{{ formulario_mesa.mesa.id_for_label }}">{{ formulario_mesa.mesa.label }}</label>
+            <div class="d-flex gap-2">
+                {{ formulario_mesa.mesa }}
+                <button type="submit" class="btn btn-outline-primary">Pasar</button>
+            </div>
+        </form>
+        <form method="post" action="{% url 'juntar_pedidos' pedido.id %}" class="col-md-6"
+              onsubmit="return confirm('¿Juntar los dos pedidos? No se puede deshacer.');">
+            {% csrf_token %}
+            <label class="form-label" for="{{ formulario_juntar.pedido_destino.id_for_label }}">{{ formulario_juntar.pedido_destino.label }}</label>
+            <div class="d-flex gap-2">
+                {{ formulario_juntar.pedido_destino }}
+                <button type="submit" class="btn btn-outline-primary">Juntar</button>
+            </div>
+        </form>
     </div>
 </div>
 
@@ -294,14 +438,6 @@
     <button type="submit" class="btn btn-danger">Cancelar Pedido</button>
 </form>
 {% endif %}
-{% with cobro=pedido.movimientoscaja_set.first %}
-{% if cobro %}
-<div class="alert alert-success">
-    Cobrado ${{ cobro.monto|floatformat:"2g" }} con {{ cobro.get_medio_de_pago_display|lower }} el {{ cobro.fecha_movimiento|date:"d/m H:i" }}
-    (<a href="{% url 'caja_detalle' cobro.caja_id %}">{{ cobro.caja }}</a>).
-</div>
-{% endif %}
-{% endwith %}
 <a href="{% url 'pedido' %}" class="btn btn-outline-secondary">Volver a Pedidos</a>
 
 {% endblock %}

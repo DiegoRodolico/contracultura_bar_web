@@ -19,7 +19,7 @@ from .models import (
 from .forms import (
     clienteForm, pedidoForm, iniciarPedidoForm, editarDetalleForm, reponerStockForm,
     productoForm, categoriaForm, ajusteStockForm, filtroHistorialForm, reservaForm, observacionesPedidoForm,
-    aperturaCajaForm, cobroForm, movimientoCajaForm, cierreCajaForm, configuracionForm, promocionForm,
+    FormaDeCobro, cambioDeMesaForm, juntarPedidosForm, aperturaCajaForm, cobroForm, movimientoCajaForm, cierreCajaForm, configuracionForm, promocionForm,
 )
 from .backups import Backup
 from .analytics import (
@@ -673,7 +673,14 @@ def ticket_pedido(request, pedido_id):
         'productos_para_cargar': productos_para_cargar() if pedido_actual.abierto else [],
         'categorias': Categorias.objects.filter(productos__activo=True).distinct().order_by('nombre'),
         'formulario_observaciones': observacionesPedidoForm(instance=pedido_actual),
-        'formulario_cobro': cobroForm(),
+        'formulario_cobro': cobroForm(pedido=pedido_actual, initial={
+            'personas': request.GET.get('personas', 2), 'falta_en_pantalla': pedido_actual.falta_pagar,
+        }),
+        'pagos': pedido_actual.pagos,
+        'formas_de_cobro': FormaDeCobro.choices,
+        'forma_elegida': request.GET.get('forma', FormaDeCobro.TODO),
+        'formulario_mesa': cambioDeMesaForm(),
+        'formulario_juntar': juntarPedidosForm(pedido=pedido_actual),
         'hay_caja_abierta': Cajas.hay_una_abierta(),
         'mensaje_error': mensaje_error,
     })
@@ -727,6 +734,51 @@ def eliminar_detalle(request, detalle_id):
 
 
 @require_POST
+def cambiar_unidades(request, detalle_id):
+    detalle = get_object_or_404(DetallePedido, id=detalle_id)
+    try:
+        if request.POST.get('accion') == 'sumar':
+            detalle.pedido.agregar_producto(detalle.producto, 1)
+        else:
+            detalle.restar_una()
+    except ErrorDelBar as error:
+        messages.error(request, str(error))
+    return redirect('ticket_pedido', pedido_id=detalle.pedido_id)
+
+
+@require_POST
+def cambiar_de_mesa(request, pedido_id):
+    pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
+    formulario_mesa = cambioDeMesaForm(request.POST)
+    if not formulario_mesa.is_valid():
+        messages.error(request, 'Elegí una mesa que esté libre.')
+        return redirect('ticket_pedido', pedido_id=pedido_actual.id)
+    try:
+        pedido_actual.cambiar_de_mesa(formulario_mesa.cleaned_data['mesa'])
+        messages.success(request, f'Pedido #{pedido_actual.id} pasado a la mesa {pedido_actual.mesa.numero}.')
+    except ErrorDelBar as error:
+        messages.error(request, str(error))
+    return redirect('ticket_pedido', pedido_id=pedido_actual.id)
+
+
+@require_POST
+def juntar_pedidos(request, pedido_id):
+    pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
+    formulario_juntar = juntarPedidosForm(request.POST, pedido=pedido_actual)
+    if not formulario_juntar.is_valid():
+        messages.error(request, 'Elegí un pedido abierto para juntar.')
+        return redirect('ticket_pedido', pedido_id=pedido_actual.id)
+    pedido_destino = formulario_juntar.cleaned_data['pedido_destino']
+    try:
+        pedido_actual.juntar_con(pedido_destino)
+        messages.success(request, f'El pedido #{pedido_actual.id} se juntó con el #{pedido_destino.id}.')
+    except ErrorDelBar as error:
+        messages.error(request, str(error))
+        return redirect('ticket_pedido', pedido_id=pedido_actual.id)
+    return redirect('ticket_pedido', pedido_id=pedido_destino.id)
+
+
+@require_POST
 def cambiar_estado_pedido(request, pedido_id):
     pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
     try:
@@ -737,15 +789,42 @@ def cambiar_estado_pedido(request, pedido_id):
     return volver_a_next(request, reverse('ticket_pedido', args=[pedido_actual.id]))
 
 
+COBRAR_SEGUN_FORMA = {
+    FormaDeCobro.TODO: lambda pedido, formulario, pago: pedido.cobrar(*pago),
+    FormaDeCobro.PARTES: lambda pedido, formulario, pago: pedido.cobrar_parte_igual(formulario.cleaned_data['personas'], *pago),
+    FormaDeCobro.CONSUMO: lambda pedido, formulario, pago: pedido.cobrar_consumo(formulario.unidades_por_detalle, *pago),
+    FormaDeCobro.MONTO: lambda pedido, formulario, pago: pedido.cobrar_monto(formulario.cleaned_data['monto'], *pago),
+}
+
+
+@transaction.atomic
+def registrar_cobro(pedido_actual, formulario_cobro, usuario):
+    datos = formulario_cobro.cleaned_data
+    if datos['falta_en_pantalla'] is not None:
+        pedido_actual.verificar_lo_que_falta(datos['falta_en_pantalla'])
+    COBRAR_SEGUN_FORMA[datos['forma']](pedido_actual, formulario_cobro, (datos['medio_de_pago'], usuario))
+
+
+def url_para_seguir_cobrando(pedido_actual, datos):
+    parametros = {'forma': datos['forma']}
+    if datos['personas']:
+        parametros['personas'] = max(datos['personas'] - 1, 1)
+    return f"{reverse('ticket_pedido', args=[pedido_actual.id])}?{urlencode(parametros)}#pagos"
+
+
 @require_POST
 def cerrar_pedido(request, pedido_id):
     pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
-    formulario_cobro = cobroForm(request.POST)
+    formulario_cobro = cobroForm(request.POST, pedido=pedido_actual)
     if not formulario_cobro.is_valid():
-        messages.error(request, 'Elegí el medio de pago para cobrar.')
+        messages.error(request, f'No se cobró. {formulario_cobro.primer_error}')
         return redirect('ticket_pedido', pedido_id=pedido_actual.id)
     try:
-        pedido_actual.cobrar(formulario_cobro.cleaned_data['medio_de_pago'], usuario=request.user)
+        registrar_cobro(pedido_actual, formulario_cobro, request.user)
+        if pedido_actual.abierto:
+            ultimo_pago, falta_pagar = pedido_actual.pagos.last(), pedido_actual.falta_pagar
+            messages.success(request, f'Pago de {en_pesos(ultimo_pago.monto)} registrado. Faltan {en_pesos(falta_pagar)}.')
+            return redirect(url_para_seguir_cobrando(pedido_actual, formulario_cobro.cleaned_data))
         messages.success(request, f'Pedido #{pedido_actual.id} cobrado ({en_pesos(pedido_actual.total)}) y entregado.')
     except ErrorDelBar as error:
         messages.warning(request, str(error))
@@ -755,12 +834,23 @@ def cerrar_pedido(request, pedido_id):
     return redirect('pedido')
 
 
+@require_POST
+def devolver_pagos(request, pedido_id):
+    pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
+    try:
+        pedido_actual.devolver_pagos(request.user)
+        messages.info(request, f'Se devolvieron los pagos del pedido #{pedido_actual.id}.')
+    except ErrorDelBar as error:
+        messages.error(request, str(error))
+    return redirect('ticket_pedido', pedido_id=pedido_actual.id)
+
+
 def ticket_impreso(request, pedido_id):
     pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
     return render(request, 'ticket_impreso.html', {
         'pedido': pedido_actual,
         'detalles': pedido_actual.detallepedido_set.select_related('producto'),
-        'cobro': pedido_actual.cobro,
+        'pagos': pedido_actual.resumen_de_pagos(),
         'configuracion': Configuracion.actual(),
         'imprimir_automaticamente': request.GET.get('imprimir') == '1',
     })
@@ -1045,7 +1135,7 @@ def caja_cerrar(request):
 def cajas_historial(request):
     cajas_cerradas = Cajas.objects.filter(estado=EstadoCaja.CERRADA).select_related('usuario').annotate(
         total_ventas=Sum('movimientoscaja__monto', filter=Q(movimientoscaja__tipo=TipoMovimientoCaja.VENTA)),
-        cantidad_ventas=Count('movimientoscaja', filter=Q(movimientoscaja__tipo=TipoMovimientoCaja.VENTA)),
+        cantidad_ventas=Count('movimientoscaja__pedido', filter=Q(movimientoscaja__tipo=TipoMovimientoCaja.VENTA), distinct=True),
     ).order_by('-fecha_apertura')
     return render(request, 'cajas_historial.html', {
         'cajas': Paginator(cajas_cerradas, 30).get_page(request.GET.get('page')),
