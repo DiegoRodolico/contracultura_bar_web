@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+
+{% block title %}Aumentar precios - Contracultura Bar{% endblock %}
+
+{% block header %}Aumentar precios{% endblock %}
+
+{% block content %}
+<div class="card card-body mb-3">
+    <form method="get" class="row g-3 align-items-end">
+        {% for campo in formulario_aumento %}
+        <div class="col-md-3">
+            <label class="form-label" for="{{ campo.id_for_label }}">{{ campo.label }}</label>
+            {{ campo }}
+            {% if campo.errors %}<div class="text-danger small">{{ campo.errors|join:", " }}</div>{% endif %}
+        </div>
+        {% endfor %}
+        <div class="col-md-auto d-flex gap-2">
+            <button type="submit" class="btn btn-primary">Ver cómo quedan</button>
+            <a href="{% url 'producto' %}" class="btn btn-outline-secondary">Volver</a>
+        </div>
+    </form>
+    <div class="small text-muted mt-3">
+        Cambia solo los productos activos. Los pedidos que ya están abiertos conservan el precio con el que se cargaron.
+        {% if hay_promos_de_precio_fijo %}Las promos de precio fijo no cambian: ajustalas en <a href="{% url 'promociones' %}">Promociones</a>.{% endif %}
+    </div>
+</div>
+
+{% if aumento %}
+<div class="card">
+    <div class="table-responsive">
+        <table class="table align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th>Producto</th>
+                    <th>Categoría</th>
+                    <th class="text-end">Ahora</th>
+                    <th class="text-end">Queda en</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for fila in filas %}
+                <tr>
+                    <td class="fw-semibold">{{ fila.producto.nombre }}</td>
+                    <td>{{ fila.producto.categoria.nombre|default:"Sin categoría" }}</td>
+                    <td class="text-end text-muted">${{ fila.producto.precio|floatformat:"2g" }}</td>
+                    <td class="text-end fw-bold">${{ fila.precio_nuevo|floatformat:"2g" }}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="4" class="text-center text-muted py-4">No hay productos activos en esa categoría.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if filas %}
+    <div class="card-footer bg-white">
+        <form method="post" action="{% url 'aumentar_precios' %}"
+              onsubmit="return confirm('¿Cambiar el precio de {{ filas|length }} producto{{ filas|length|pluralize }}?');">
+            {% csrf_token %}
+            {% for campo in formulario_aumento %}{{ campo.as_hidden }}{% endfor %}
+            <input type="hidden" name="huella_de_precios" value="{{ aumento.huella_de_precios }}">
+            <button type="submit" class="btn btn-success">Aplicar a {{ filas|length }} producto{{ filas|length|pluralize }}</button>
+        </form>
+    </div>
+    {% endif %}
+</div>
+{% endif %}
+{% endblock %}

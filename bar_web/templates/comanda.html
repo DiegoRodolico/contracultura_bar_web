@@ -13,8 +13,10 @@
 <div class="grande">{% if pedido.mesa %}MESA {{ pedido.mesa.numero }}{% else %}{{ pedido.get_tipo_display|upper }}{% endif %}</div>
 <div class="fila"><span>Pedido #{{ pedido.id }}</span><span>{% now "H:i" %}</span></div>
 <div class="linea"></div>
-{% for producto, cantidad in lineas %}
-<div class="grande">{{ cantidad }} x {{ producto.nombre|default:"Producto borrado" }}</div>
+{% for linea in lineas %}
+<div class="grande">{% if linea.cantidad %}{{ linea.cantidad }} x {% else %}CAMBIO: {% endif %}{{ linea.producto.nombre|default:"Producto borrado" }}</div>
+{% if linea.nota %}<div><strong>→ {{ linea.nota|linebreaksbr }}</strong></div>{% endif %}
+{% if linea.nota_anulada %}<div><strong>→ SIN LA NOTA ANTERIOR</strong></div>{% endif %}
 {% empty %}
 <div class="centrado">Sin productos</div>
 {% endfor %}

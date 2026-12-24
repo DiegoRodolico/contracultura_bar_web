@@ -116,7 +116,12 @@
     const calcularMonto = {
         TODO: () => falta,
         PARTES: () => Math.min(Math.ceil(falta / Math.max(formulario.personas.value, 1) / 100) * 100, falta),
-        CONSUMO: () => Math.min([...formulario.querySelectorAll('.unidades-a-pagar')].reduce((suma, campo) => suma + importeDeUnidades(campo), 0), falta),
+        CONSUMO: () => {
+            const campos = [...formulario.querySelectorAll('.unidades-a-pagar')];
+            const suma = campos.reduce((total, campo) => total + importeDeUnidades(campo), 0);
+            const pagaTodo = campos.every(campo => campo.value === campo.max);
+            return pagaTodo && Math.abs(falta - suma) < 100 ? falta : Math.min(suma, falta);
+        },
         MONTO: () => Math.round(formulario.monto.value * 100),
     };
 
@@ -194,6 +199,7 @@
                     <td>
                         {{ d.producto.nombre }}
                         {% if d.promocion %}<span class="badge bg-warning text-dark ms-1">🏷️ {{ d.promocion.nombre }}</span>{% endif %}
+                        {% if d.nota %}<div class="small text-primary">📝 {{ d.nota|linebreaksbr }}</div>{% endif %}
                     </td>
                     <td>
                         {% if pedido.abierto and d.producto %}
@@ -244,9 +250,9 @@
             {% if pedido.abierto %}
             <form method="post" action="{% url 'enviar_comanda' pedido.id %}" class="d-inline">
                 {% csrf_token %}
-                <button type="submit" class="btn btn-warning" {% if not pedido.unidades_sin_comandar %}disabled{% endif %}>
+                <button type="submit" class="btn btn-warning" {% if not pedido.detalles_sin_comandar %}disabled{% endif %}>
                     👨‍🍳 Mandar a la cocina
-                    {% if pedido.unidades_sin_comandar %}({{ pedido.unidades_sin_comandar }} nuevo{{ pedido.unidades_sin_comandar|pluralize }}){% endif %}
+                    {% if pedido.unidades_sin_comandar %}({{ pedido.unidades_sin_comandar }} nuevo{{ pedido.unidades_sin_comandar|pluralize }}){% elif pedido.detalles_sin_comandar %}(cambió una nota){% endif %}
                 </button>
             </form>
             {% endif %}
@@ -279,8 +285,9 @@
             <div class="d-flex align-items-center gap-2 mb-3">
                 <label for="{{ formulario_pedido.cantidad.id_for_label }}" class="form-label mb-0">Cantidad</label>
                 <div style="width: 90px;">{{ formulario_pedido.cantidad }}</div>
-                <span class="small text-muted">y tocá el producto</span>
+                <div class="flex-grow-1">{{ formulario_pedido.nota }}</div>
             </div>
+            <p class="small text-muted mb-2">Tocá un producto para agregarlo.</p>
             {% for campo in formulario_pedido %}
                 {% if campo.errors %}<div class="text-danger small mb-2">{{ campo.label }}: {{ campo.errors|join:", " }}</div>{% endif %}
             {% endfor %}
@@ -328,9 +335,19 @@
             <span>
                 {{ pago.fecha_movimiento|date:"d/m H:i" }} · {{ pago.get_medio_de_pago_display }}
                 {% if pago.monto < 0 %}(devolución){% endif %}
+                {% if pago.devuelto %}<span class="badge bg-secondary">Devuelto</span>{% endif %}
                 <a class="small" href="{% url 'caja_detalle' pago.caja_id %}">{{ pago.caja }}</a>
             </span>
-            <span class="fw-semibold {% if pago.monto < 0 %}text-danger{% endif %}">{% if pago.monto < 0 %}−{% endif %}${{ pago.monto_absoluto|floatformat:"2g" }}</span>
+            <div class="d-flex align-items-center gap-2">
+                <span class="fw-semibold {% if pago.monto < 0 %}text-danger{% endif %}">{% if pago.monto < 0 %}−{% endif %}${{ pago.monto_absoluto|floatformat:"2g" }}</span>
+                {% if pedido.abierto and pago.se_puede_devolver %}
+                <form method="post" action="{% url 'devolver_un_pago' pago.id %}"
+                      onsubmit="return confirm('¿Devolver este pago? La plata sale de la caja.');">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-sm btn-outline-danger">Devolver</button>
+                </form>
+                {% endif %}
+            </div>
         </div>
         {% endfor %}
         <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-2">
@@ -339,7 +356,7 @@
             <form method="post" action="{% url 'devolver_pagos' pedido.id %}"
                   onsubmit="return confirm('¿Devolver todos los pagos de este pedido? La plata sale de la caja.');">
                 {% csrf_token %}
-                <button type="submit" class="btn btn-sm btn-outline-danger">Devolver los pagos</button>
+                <button type="submit" class="btn btn-sm btn-outline-danger">Devolver todos</button>
             </form>
             {% endif %}
         </div>

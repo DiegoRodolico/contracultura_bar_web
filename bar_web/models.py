@@ -86,6 +86,16 @@ class PagosSuperanElTotal(ErrorDelBar):
         super().__init__(f'El pedido #{pedido.id} ya tiene cobrado más que ese total: devolvé los pagos para poder cambiarlo.')
 
 
+class PagoNoDevolvible(ErrorDelBar):
+    def __init__(self):
+        super().__init__('Ese pago ya se devolvió o no es de este pedido.')
+
+
+class PreciosModificados(ErrorDelBar):
+    def __init__(self):
+        super().__init__('Los precios cambiaron desde la vista previa: revisala de nuevo antes de aplicar.')
+
+
 class PedidoConPagos(ErrorDelBar):
     def __init__(self, pedido):
         super().__init__(f'El pedido #{pedido.id} ya tiene pagos: devolvelos antes de cancelarlo.')
@@ -451,7 +461,7 @@ class Pedidos(models.Model):
         self.save()
 
     @transaction.atomic
-    def agregar_producto(self, producto, cantidad):
+    def agregar_producto(self, producto, cantidad, nota=''):
         self.verificar_abierto()
         producto.descontar_stock(cantidad, pedido=self)
 
@@ -463,6 +473,7 @@ class Pedidos(models.Model):
             promocion=promocion,
         )
         detalle.cantidad += cantidad
+        detalle.sumar_nota(cantidad, nota)
         detalle.calcular_subtotal()
         detalle.save()
         self.recalcular_total()
@@ -529,17 +540,26 @@ class Pedidos(models.Model):
             unidades=Sum(F('cantidad') - F('cantidad_comandada'))
         )['unidades'] or 0
 
+    @property
+    def detalles_sin_comandar(self):
+        return self.detallepedido_set.filter(
+            Q(cantidad__gt=F('cantidad_comandada')) | ~Q(nota=F('nota_comandada'))
+        ).select_related('producto')
+
     @transaction.atomic
     def enviar_comanda(self):
         self.verificar_abierto()
-        lineas_nuevas = [
-            (detalle.producto, detalle.cantidad - detalle.cantidad_comandada)
-            for detalle in self.detallepedido_set.filter(cantidad__gt=F('cantidad_comandada')).select_related('producto')
-        ]
+        lineas_nuevas = [detalle.linea_nueva_de_comanda() for detalle in self.detalles_sin_comandar]
         if not lineas_nuevas:
             raise NadaParaComandar(self)
-        self.detallepedido_set.update(cantidad_comandada=F('cantidad'))
+        self.detallepedido_set.update(cantidad_comandada=F('cantidad'), nota_comandada=F('nota'))
         return lineas_nuevas
+
+    def comanda_completa(self):
+        return [
+            {'producto': detalle.producto, 'cantidad': detalle.cantidad, 'nota': detalle.nota}
+            for detalle in self.detallepedido_set.select_related('producto')
+        ]
 
     def _caja_para_cobrar(self):
         caja = Cajas.caja_abierta()
@@ -565,9 +585,10 @@ class Pedidos(models.Model):
         caja = self._caja_para_cobrar()
         if not 0 < monto <= self.falta_pagar:
             raise MontoInvalido()
-        caja.cobrar_pedido(self, monto, medio_de_pago, usuario)
+        pago = caja.cobrar_pedido(self, monto, medio_de_pago, usuario)
         if not self.falta_pagar:
             self.entregar()
+        return pago
 
     @transaction.atomic
     def cobrar_parte_igual(self, personas, medio_de_pago, usuario=None):
@@ -581,13 +602,31 @@ class Pedidos(models.Model):
             self.detallepedido_set.get(id=detalle_id).pagar_unidades(unidades)
             for detalle_id, unidades in unidades_por_detalle.items()
         )
-        self.cobrar_monto(min(monto, self.falta_pagar), medio_de_pago, usuario)
+        quedan_productos = self.detallepedido_set.filter(cantidad__gt=F('cantidad_pagada')).exists()
+        if not quedan_productos and abs(self.falta_pagar - monto) < 1:
+            monto = self.falta_pagar
+        pago = self.cobrar_monto(min(monto, self.falta_pagar), medio_de_pago, usuario)
+        pago.unidades_pagadas = unidades_por_detalle
+        pago.save()
+
+    @transaction.atomic
+    def devolver_un_pago(self, pago, usuario=None):
+        caja = self._caja_para_cobrar()
+        pago.refresh_from_db()
+        if pago.pedido_id != self.id or not pago.se_puede_devolver:
+            raise PagoNoDevolvible()
+        caja.devolver_pago(self, pago.monto, pago.medio_de_pago, usuario)
+        for detalle_id, unidades in pago.unidades_pagadas.items():
+            self.detallepedido_set.filter(id=detalle_id).update(cantidad_pagada=F('cantidad_pagada') - unidades)
+        pago.devuelto = True
+        pago.save()
 
     @transaction.atomic
     def devolver_pagos(self, usuario=None):
         caja = self._caja_para_cobrar()
         for medio_de_pago, monto in self.pagado_por_medio():
             caja.devolver_pago(self, monto, medio_de_pago, usuario)
+        self.pagos.filter(monto__gt=0).update(devuelto=True)
         self.detallepedido_set.update(cantidad_pagada=0)
 
     @transaction.atomic
@@ -694,6 +733,10 @@ class Productos(models.Model):
         self.refresh_from_db(fields=['stock'])
         self._mover_stock(stock_contado - (self.stock or 0), TipoMovimiento.AJUSTE, motivo=motivo)
 
+    def precio_con_aumento(self, porcentaje, redondeo):
+        precio_nuevo = self.precio * (100 + porcentaje) / 100
+        return (precio_nuevo / redondeo).to_integral_value(ROUND_CEILING) * redondeo
+
     def alternar_activo(self):
         self.activo = not self.activo
         self.save()
@@ -799,6 +842,8 @@ class DetallePedido(models.Model):
     cantidad = models.IntegerField()
     cantidad_comandada = models.IntegerField(default=0)
     cantidad_pagada = models.IntegerField(default=0)
+    nota = models.TextField(blank=True, default='')
+    nota_comandada = models.TextField(blank=True, default='')
     precio_unitario = models.DecimalField(max_digits=10, decimal_places=2)
     costo_unitario = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     promocion = models.ForeignKey(Promocion, models.SET_NULL, blank=True, null=True)
@@ -813,6 +858,26 @@ class DetallePedido(models.Model):
     def calcular_subtotal(self):
         self.descuento = self.promocion.descuento_para(self.precio_unitario, self.cantidad) if self.promocion else 0
         self.subtotal = self.precio_unitario * self.cantidad - self.descuento
+
+    def sumar_nota(self, cantidad, nota):
+        if nota:
+            self.nota = '\n'.join(texto for texto in (self.nota, f'{cantidad} {nota}') if texto)
+
+    def linea_nueva_de_comanda(self):
+        cambio_la_nota = self.nota != self.nota_comandada
+        nota_nueva = self.nota.removeprefix(f'{self.nota_comandada}\n') if cambio_la_nota else ''
+        return {
+            'producto': self.producto,
+            'cantidad': max(self.cantidad - self.cantidad_comandada, 0),
+            'nota': nota_nueva,
+            'nota_anulada': cambio_la_nota and not self.nota,
+        }
+
+    @transaction.atomic
+    def editar(self, cantidad, nota):
+        self.cambiar_cantidad(cantidad)
+        self.nota = nota
+        self.save()
 
     @property
     def cantidad_sin_pagar(self):
@@ -877,6 +942,8 @@ class MovimientosCaja(models.Model):
     descripcion = models.CharField(max_length=200)
     pedido = models.ForeignKey(Pedidos, models.SET_NULL, blank=True, null=True)
     referencia = models.CharField(max_length=50, blank=True, null=True)
+    unidades_pagadas = models.JSONField(default=dict, blank=True)
+    devuelto = models.BooleanField(default=False)
     fecha_movimiento = models.DateTimeField(auto_now_add=True, blank=True, null=True)
     usuario = models.ForeignKey(settings.AUTH_USER_MODEL, models.SET_NULL, blank=True, null=True)
 
@@ -885,6 +952,10 @@ class MovimientosCaja(models.Model):
 
     def __str__(self):
         return f'{self.get_tipo_display()} ${self.monto} ({self.get_medio_de_pago_display()})'
+
+    @property
+    def se_puede_devolver(self):
+        return self.tipo == TipoMovimientoCaja.VENTA and self.monto > 0 and not self.devuelto
 
     @property
     def monto_absoluto(self):

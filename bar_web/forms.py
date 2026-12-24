@@ -77,8 +77,9 @@ class observacionesPedidoForm(forms.ModelForm):
 class pedidoForm(forms.ModelForm):
     class Meta:
         model = DetallePedido
-        fields = ['producto', 'cantidad']
+        fields = ['producto', 'cantidad', 'nota']
         widgets = {
+            'nota': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Nota (opcional). Ej: sin cebolla', 'maxlength': '100', 'autocomplete': 'off'}),
             'producto': forms.Select(attrs={'class': 'form-select'}),
             'cantidad': forms.NumberInput(attrs={'class': 'form-control', 'min': '1'}),
         }
@@ -98,8 +99,10 @@ class pedidoForm(forms.ModelForm):
 class editarDetalleForm(forms.ModelForm):
     class Meta:
         model = DetallePedido
-        fields = ['cantidad']
+        fields = ['cantidad', 'nota']
+        labels = {'nota': 'Nota para la cocina'}
         widgets = {
+            'nota': forms.Textarea(attrs={'class': 'form-control', 'rows': 3, 'placeholder': 'Ej: 1 sin cebolla'}),
             'cantidad': forms.NumberInput(attrs={'class': 'form-control', 'min': '1', 'autofocus': True}),
         }
 
@@ -437,6 +440,32 @@ class cobroForm(forms.Form):
     @property
     def primer_error(self):
         return next(iter(self.errors.values()))[0]
+
+
+class aumentoDePreciosForm(forms.Form):
+    REDONDEOS = [(10, '$10'), (50, '$50'), (100, '$100'), (500, '$500'), (1, '$1')]
+
+    categoria = forms.ModelChoiceField(
+        queryset=Categorias.objects.order_by('nombre'),
+        required=False,
+        label='Categoría',
+        empty_label='Todas las categorías',
+        widget=forms.Select(attrs={'class': 'form-select'}),
+    )
+    porcentaje = forms.DecimalField(
+        min_value=Decimal('0.1'),
+        max_value=500,
+        decimal_places=2,
+        label='Aumento (%)',
+        widget=forms.NumberInput(attrs={'class': 'form-control', 'placeholder': 'Ej: 10'}),
+    )
+    redondeo = forms.TypedChoiceField(
+        choices=REDONDEOS,
+        coerce=int,
+        initial=100,
+        label='Redondear para arriba a múltiplos de',
+        widget=forms.Select(attrs={'class': 'form-select'}),
+    )
 
 
 class cambioDeMesaForm(forms.Form):

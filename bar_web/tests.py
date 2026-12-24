@@ -20,7 +20,7 @@ from .analytics import (
 from .backups import Backup, CarpetaDeBackups
 from .models import (
     Cajas, CajaCerrada, CajaYaAbierta, MovimientosCaja, Categorias, Configuracion, NadaParaComandar, Promocion, Clientes, DetallePedido, Mesas, MovimientosInventario, Pedidos, Productos, Reservas,
-    EstadoInvalido, MesaNoDisponible, MismoPedido, MontoInvalido, PagosSuperanElTotal, PedidoCerrado, PedidoConPagos, UnidadesYaPagadas, ReservaNoActiva, StockInsuficiente,
+    EstadoInvalido, MesaNoDisponible, MismoPedido, MontoInvalido, PagoNoDevolvible, PagosSuperanElTotal, PedidoCerrado, PedidoConPagos, UnidadesYaPagadas, ReservaNoActiva, StockInsuficiente,
 )
 from .views import productos_con_stock_bajo
 
@@ -1588,6 +1588,147 @@ class CambioDeMesaTests(BaseBarTest):
         cerrado = Pedidos.objects.create(tipo='BARRA', estado='ENTREGADO')
         with self.assertRaises(PedidoCerrado):
             self.pedido.juntar_con(cerrado)
+
+
+class DevolverUnPagoTests(BaseBarTest):
+    def setUp(self):
+        super().setUp()
+        self.agregar(3)
+        self.pedido.refresh_from_db()
+        self.detalle = self.pedido.detallepedido_set.get()
+
+    def test_devuelve_solo_ese_pago_con_su_medio_y_libera_sus_unidades(self):
+        self.pedido.cobrar_monto(500, 'EFECTIVO')
+        self.pedido.cobrar_consumo({self.detalle.id: 2}, 'QR')
+        pago = self.pedido.pagos.get(medio_de_pago='QR')
+        respuesta = self.client.post(reverse('devolver_un_pago', args=[pago.id]))
+        self.assertRedirects(respuesta, reverse('ticket_pedido', args=[self.pedido.id]) + '#pagos')
+        totales = self.caja.total_por_medio_de_pago()
+        self.detalle.refresh_from_db()
+        self.assertEqual((totales['EFECTIVO'], totales['QR'], self.detalle.cantidad_pagada), (500, 0, 0))
+        self.assertEqual(self.pedido.falta_pagar, 2500)
+
+    def test_un_pago_no_se_devuelve_dos_veces(self):
+        pago = self.pedido.cobrar_monto(500, 'EFECTIVO')
+        self.pedido.cobrar_monto(500, 'EFECTIVO')
+        self.pedido.devolver_un_pago(pago)
+        for pago_invalido in self.pedido.pagos.exclude(monto=500, devuelto=False):
+            with self.assertRaises(PagoNoDevolvible):
+                self.pedido.devolver_un_pago(pago_invalido)
+        self.assertEqual(self.pedido.pagado, 500)
+
+    def test_devolver_todos_despues_de_devolver_uno(self):
+        pago = self.pedido.cobrar_monto(500, 'EFECTIVO')
+        self.pedido.cobrar_consumo({self.detalle.id: 1}, 'EFECTIVO')
+        self.pedido.devolver_un_pago(pago)
+        self.pedido.devolver_pagos()
+        self.assertEqual((self.pedido.pagado, self.caja.calcular_efectivo_esperado()), (0, 1000))
+        self.assertFalse(any(pago.se_puede_devolver for pago in self.pedido.pagos))
+
+    def test_no_se_devuelve_de_un_pedido_entregado(self):
+        self.cobrar()
+        self.client.post(reverse('devolver_un_pago', args=[self.pedido.pagos.get().id]))
+        self.assertEqual(self.pedido.pagado, 3000)
+
+    def test_devolver_y_volver_a_cobrar_por_consumo_no_deja_centavos(self):
+        DetallePedido.objects.update(subtotal=2000)
+        Pedidos.objects.update(total=2000)
+        self.pedido.refresh_from_db()
+        primero = self.pedido.cobrar_monto(1, 'EFECTIVO')
+        self.pedido.devolver_un_pago(primero)
+        for _ in range(2):
+            self.pedido.cobrar_consumo({self.detalle.id: 1}, 'EFECTIVO')
+        self.pedido.devolver_un_pago(self.pedido.pagos.filter(devuelto=False, monto__gt=0).first())
+        for _ in range(2):
+            self.pedido.cobrar_consumo({self.detalle.id: 1}, 'EFECTIVO')
+        self.assertEqual((self.pedido.falta_pagar, self.pedido.estado), (0, 'ENTREGADO'))
+
+
+class NotaPorProductoTests(BaseBarTest):
+    def cargar(self, cantidad, nota):
+        return self.client.post(
+            reverse('ticket_pedido', args=[self.pedido.id]), {'producto': self.ipa.id, 'cantidad': cantidad, 'nota': nota},
+        )
+
+    def comanda(self):
+        return self.client.post(reverse('enviar_comanda', args=[self.pedido.id]))
+
+    def test_las_notas_se_suman_en_el_mismo_renglon_y_conservan_el_dos_por_uno(self):
+        promocion = Promocion.objects.create(nombre='2x1', tipo='DOS_POR_UNO', hora_desde=time(0), hora_hasta=time(0))
+        promocion.productos.add(self.ipa)
+        self.cargar(1, 'sin cebolla')
+        self.cargar(1, 'sin tomate')
+        detalle = self.pedido.detallepedido_set.get()
+        self.assertEqual((detalle.nota, detalle.subtotal), ('1 sin cebolla\n1 sin tomate', 1000))
+
+    def test_la_comanda_lleva_solo_la_nota_nueva(self):
+        self.cargar(1, 'sin cebolla')
+        self.assertContains(self.comanda(), '1 sin cebolla')
+        self.cargar(1, '')
+        self.assertNotContains(self.comanda(), 'sin cebolla')
+        self.cargar(1, 'sin tomate')
+        ultima = self.comanda()
+        self.assertContains(ultima, '1 sin tomate')
+        self.assertNotContains(ultima, 'sin cebolla')
+
+    def test_cambiar_la_nota_avisa_a_la_cocina(self):
+        self.cargar(1, 'sin c')
+        self.comanda()
+        url_editar = reverse('editar_detalle', args=[self.pedido.detallepedido_set.get().id])
+        self.client.post(url_editar, {'cantidad': 1, 'nota': '1 sin cebolla'})
+        self.assertContains(self.client.get(reverse('ticket_pedido', args=[self.pedido.id])), 'cambió una nota')
+        cambio = self.comanda()
+        self.assertContains(cambio, 'CAMBIO: IPA')
+        self.assertContains(cambio, '1 sin cebolla')
+        self.client.post(url_editar, {'cantidad': 1, 'nota': ''})
+        self.assertContains(self.comanda(), 'SIN LA NOTA ANTERIOR')
+        self.assertRedirects(self.comanda(), reverse('ticket_pedido', args=[self.pedido.id]))
+
+    def test_la_cuenta_del_cliente_no_muestra_la_nota(self):
+        self.cargar(1, 'sin cebolla')
+        self.assertNotContains(self.client.get(reverse('ticket_impreso', args=[self.pedido.id])), 'sin cebolla')
+        self.assertContains(self.client.get(reverse('comanda_completa', args=[self.pedido.id])), '1 sin cebolla')
+
+
+class AumentoDePreciosTests(BaseBarTest):
+    def setUp(self):
+        super().setUp()
+        self.datos = {'categoria': self.categoria.id, 'porcentaje': '12.5', 'redondeo': 100}
+        self.agua = Productos.objects.create(nombre='Agua', precio=500, costo=100, stock=5)
+
+    def vista_previa(self, **datos):
+        return self.client.get(reverse('aumentar_precios'), {**self.datos, **datos})
+
+    def aplicar(self, huella):
+        return self.client.post(reverse('aumentar_precios'), {**self.datos, 'huella_de_precios': huella})
+
+    def precio(self, producto):
+        return Productos.objects.get(id=producto.id).precio
+
+    def test_la_vista_previa_no_cambia_nada(self):
+        previa = self.vista_previa()
+        self.assertContains(previa, '$1.200,00')
+        self.assertEqual(self.precio(self.ipa), 1000)
+
+    def test_aplica_solo_a_la_categoria_y_una_sola_vez(self):
+        self.agregar(1)
+        huella = self.vista_previa().context['aumento'].huella_de_precios()
+        self.aplicar(huella)
+        self.assertEqual((self.precio(self.ipa), self.precio(self.agua)), (1200, 500))
+        self.assertContains(self.aplicar(huella), 'Los precios cambiaron')
+        self.assertEqual(self.precio(self.ipa), 1200)
+        self.assertEqual(self.pedido.detallepedido_set.get().precio_unitario, 1000)
+
+    def test_todas_las_categorias_sin_los_inactivos(self):
+        vieja = Productos.objects.create(nombre='Vieja', precio=300, costo=1, stock=0, activo=False)
+        self.datos['categoria'] = ''
+        self.aplicar(self.vista_previa().context['aumento'].huella_de_precios())
+        self.assertEqual([self.precio(producto) for producto in (self.ipa, self.agua, vieja)], [1200, 600, 300])
+
+    def test_datos_invalidos(self):
+        for porcentaje in ('', '0', '-10', '900', 'hola'):
+            with self.subTest(porcentaje):
+                self.assertIsNone(self.vista_previa(porcentaje=porcentaje).context['aumento'])
 
 
 class SinInternetTests(BaseBarTest):

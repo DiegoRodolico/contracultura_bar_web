@@ -14,14 +14,15 @@ from django.core.paginator import Paginator
 from .models import (
     Clientes, Productos, Mesas, Pedidos, Categorias, DetallePedido, MovimientosInventario, TipoMovimiento,
     Reservas, EstadoReserva, EstadoMesa, Cajas, CajaCerrada, EstadoCaja, TipoMovimientoCaja, Configuracion, Promocion,
-    ErrorDelBar, PedidoCerrado, ESTADOS_ABIERTOS, ESTADOS_CERRADOS,
+    MovimientosCaja, ErrorDelBar, PedidoCerrado, ESTADOS_ABIERTOS, ESTADOS_CERRADOS,
 )
 from .forms import (
     clienteForm, pedidoForm, iniciarPedidoForm, editarDetalleForm, reponerStockForm,
     productoForm, categoriaForm, ajusteStockForm, filtroHistorialForm, reservaForm, observacionesPedidoForm,
-    FormaDeCobro, cambioDeMesaForm, juntarPedidosForm, aperturaCajaForm, cobroForm, movimientoCajaForm, cierreCajaForm, configuracionForm, promocionForm,
+    FormaDeCobro, aumentoDePreciosForm, cambioDeMesaForm, juntarPedidosForm, aperturaCajaForm, cobroForm, movimientoCajaForm, cierreCajaForm, configuracionForm, promocionForm,
 )
 from .backups import Backup
+from .precios import AumentoDePrecios
 from .analytics import (
     obtener_dataframe_ventas, ventas_por_dia, top_productos,
     ventas_por_categoria, ventas_por_hora, ventas_por_tipo, resumen_general,
@@ -661,6 +662,7 @@ def ticket_pedido(request, pedido_id):
             pedido_actual.agregar_producto(
                 formulario_pedido.cleaned_data['producto'],
                 formulario_pedido.cleaned_data['cantidad'],
+                formulario_pedido.cleaned_data['nota'],
             )
             return redirect('ticket_pedido', pedido_id=pedido_actual.id)
         except ErrorDelBar as error:
@@ -701,7 +703,7 @@ def editar_detalle(request, detalle_id):
     detalle = get_object_or_404(DetallePedido, id=detalle_id)
     url_ticket = reverse('ticket_pedido', args=[detalle.pedido.id])
 
-    formulario_editar = editarDetalleForm(request.POST or None, initial={'cantidad': detalle.cantidad})
+    formulario_editar = editarDetalleForm(request.POST or None, initial={'cantidad': detalle.cantidad, 'nota': detalle.nota})
 
     if not detalle.pedido.abierto:
         messages.error(request, str(PedidoCerrado(detalle.pedido)))
@@ -709,7 +711,8 @@ def editar_detalle(request, detalle_id):
 
     if formulario_editar.is_valid():
         try:
-            detalle.cambiar_cantidad(formulario_editar.cleaned_data['cantidad'])
+            nota = formulario_editar.cleaned_data['nota'].replace('\r\n', '\n')
+            detalle.editar(formulario_editar.cleaned_data['cantidad'], nota)
             return redirect(url_ticket)
         except ErrorDelBar as error:
             formulario_editar.add_error('cantidad', str(error))
@@ -845,6 +848,17 @@ def devolver_pagos(request, pedido_id):
     return redirect('ticket_pedido', pedido_id=pedido_actual.id)
 
 
+@require_POST
+def devolver_un_pago(request, pago_id):
+    pago = get_object_or_404(MovimientosCaja, id=pago_id, pedido__isnull=False)
+    try:
+        pago.pedido.devolver_un_pago(pago, request.user)
+        messages.info(request, f'Se devolvió el pago de {en_pesos(pago.monto)} ({pago.get_medio_de_pago_display()}).')
+    except ErrorDelBar as error:
+        messages.error(request, str(error))
+    return redirect(reverse('ticket_pedido', args=[pago.pedido_id]) + '#pagos')
+
+
 def ticket_impreso(request, pedido_id):
     pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
     return render(request, 'ticket_impreso.html', {
@@ -877,10 +891,7 @@ def comanda_completa(request, pedido_id):
     pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
     return render(request, 'comanda.html', {
         'pedido': pedido_actual,
-        'lineas': [
-            (detalle.producto, detalle.cantidad)
-            for detalle in pedido_actual.detallepedido_set.select_related('producto')
-        ],
+        'lineas': pedido_actual.comanda_completa(),
         'es_reimpresion': True,
         'configuracion': Configuracion.actual(),
     })
@@ -914,6 +925,28 @@ def producto(request):
         'ver_inactivos': ver_inactivos,
         'hay_productos': productos.exists(),
         'inactivos_count': Productos.objects.filter(activo=False).count(),
+    })
+
+
+def aumentar_precios(request):
+    formulario_aumento = aumentoDePreciosForm(request.POST or request.GET or None)
+    aumento = None
+    if formulario_aumento.is_valid():
+        aumento = AumentoDePrecios(**formulario_aumento.cleaned_data)
+
+    if request.method == 'POST' and aumento:
+        try:
+            cantidad = aumento.aplicar(request.POST.get('huella_de_precios'))
+            messages.success(request, f'Precios actualizados: {cantidad} producto{"" if cantidad == 1 else "s"}.')
+            return redirect('producto')
+        except ErrorDelBar as error:
+            messages.error(request, str(error))
+
+    return render(request, 'aumentar_precios.html', {
+        'formulario_aumento': formulario_aumento,
+        'aumento': aumento,
+        'filas': aumento.vista_previa() if aumento else [],
+        'hay_promos_de_precio_fijo': Promocion.objects.filter(activa=True, precio_fijo__isnull=False).exists(),
     })
 
 
