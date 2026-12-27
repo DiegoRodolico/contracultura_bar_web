@@ -40,6 +40,7 @@
 <form method="post">
     {% csrf_token %}
     <input type="hidden" name="next" value="{% url 'cocina' %}">
+    <input type="hidden" name="estado_en_pantalla" value="PENDIENTE">
     <div id="pedidosDeCocina">{% include "cocina_pedidos.html" %}</div>
 </form>
 {% endblock %}

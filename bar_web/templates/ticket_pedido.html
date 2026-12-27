@@ -170,6 +170,7 @@
         <span class="small text-muted">Estado:</span>
         <form method="post" action="{% url 'cambiar_estado_pedido' pedido.id %}" class="btn-group btn-group-sm" role="group">
             {% csrf_token %}
+            <input type="hidden" name="estado_en_pantalla" value="{{ pedido.estado }}">
             <button type="submit" name="estado" value="PENDIENTE"
                     class="btn {% if pedido.estado == 'PENDIENTE' %}btn-primary{% else %}btn-outline-primary{% endif %}">
                 Pendiente
@@ -257,7 +258,7 @@
             <form method="post" action="{% url 'enviar_comanda' pedido.id %}" class="d-inline">
                 {% csrf_token %}
                 <button type="submit" class="btn btn-warning" {% if not pedido.detalles_sin_comandar %}disabled{% endif %}>
-                    👨‍🍳 Mandar a la cocina
+                    🖨️ Imprimir comanda
                     {% if pedido.unidades_sin_comandar %}({{ pedido.unidades_sin_comandar }} nuevo{{ pedido.unidades_sin_comandar|pluralize }}){% elif pedido.detalles_sin_comandar %}(cambió una nota){% endif %}
                 </button>
             </form>

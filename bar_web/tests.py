@@ -22,13 +22,13 @@ from .analytics import (
     ventas_por_medio_de_pago,
 )
 from .backups import Backup, CarpetaDeBackups
+from .forms import iniciarPedidoForm, productoForm
 from .models import (
     Cajas, CajaCerrada, CajaYaAbierta, MovimientosCaja, Categorias, Configuracion, NadaParaComandar, Promocion, Clientes, DetallePedido, Mesas, MovimientosInventario, Pedidos, Productos, Reservas,
     Perfil, Rol, EstadoInvalido, MesaNoDisponible, MismoPedido, MontoInvalido, PagoNoDevolvible, PagosSuperanElTotal, PedidoCerrado, PedidoConPagos, UnidadesYaPagadas, ReservaNoActiva, StockInsuficiente,
 )
 from .roles import MENU, VISTAS_DEL_CAJERO, VISTAS_SEGUN_ROL
 from .urls import urlpatterns
-from .views import productos_con_stock_bajo
 
 
 class TestConUsuario(TestCase):
@@ -229,7 +229,7 @@ class StockCriticoTests(TestConUsuario):
         Productos.objects.create(nombre='Poco', precio=1, costo=1, stock=9, stock_minimo=10)
         Productos.objects.create(nombre='Mucho', precio=1, costo=1, stock=0, stock_minimo=10)
         Productos.objects.create(nombre='Medio', precio=1, costo=1, stock=5, stock_minimo=10)
-        nombres = [p.nombre for p in productos_con_stock_bajo()]
+        nombres = [producto.nombre for producto in Productos.con_stock_bajo()]
         self.assertEqual(nombres, ['Mucho', 'Medio', 'Poco'])
 
 
@@ -947,7 +947,7 @@ class TicketYComandaTests(BaseBarTest):
         self.assertEqual(self.pedido.unidades_sin_comandar, 3)
         self.pedido.enviar_comanda()
         self.assertEqual(self.pedido.unidades_sin_comandar, 0)
-        self.assertContains(self.client.get(reverse('ticket_pedido', args=[self.pedido.id])), 'Mandar a la cocina')
+        self.assertContains(self.client.get(reverse('ticket_pedido', args=[self.pedido.id])), 'Imprimir comanda')
 
     def test_pedido_cerrado_no_manda_comanda(self):
         self.agregar(1)
@@ -2106,6 +2106,25 @@ class CocinaTests(BaseBarTest):
         self.assertEqual(self.estado(), 'CANCELADO')
         self.assertContains(self.pantalla(), 'No hay nada para preparar')
 
+    def test_un_pedido_cobrado_sigue_en_cocina_hasta_tocar_listo(self):
+        self.agregar(2)
+        self.cobrar()
+        self.assertEqual(self.estado(), 'ENTREGADO')
+        self.assertContains(self.pantalla(), '2 ×')
+        self.assertNotContains(self.pantalla(), 'Preparar</button>')
+        respuesta = self.client.post(
+            reverse('cocina_listo', args=[self.pedido.id]), {'cantidades': self.cantidades_en_pantalla()}, follow=True,
+        )
+        self.assertContains(respuesta, 'listo.')
+        self.assertContains(respuesta, 'No hay nada para preparar')
+        self.assertEqual(self.estado(), 'ENTREGADO')
+
+    def test_un_pedido_listo_no_vuelve_a_cocina_al_cobrarlo(self):
+        self.agregar(2)
+        self.pedido.cambiar_estado('LISTO')
+        self.cobrar()
+        self.assertContains(self.pantalla(), 'No hay nada para preparar')
+
     def test_juntar_conserva_lo_que_ya_salio(self):
         self.agregar(2)
         self.pedido.cambiar_estado('LISTO')
@@ -2113,3 +2132,97 @@ class CocinaTests(BaseBarTest):
         otro.agregar_producto(self.papas, 1)
         self.pedido.juntar_con(otro)
         self.assertEqual([detalle.producto for detalle in otro.detalles_para_preparar], [self.papas])
+
+
+class VariasPersonasALaVezTests(BaseBarTest):
+    def test_una_mesa_no_se_abre_dos_veces(self):
+        mesa_libre = Mesas.objects.create(numero=2)
+        formularios = [iniciarPedidoForm({'tipo': 'MESA', 'mesa': mesa_libre.id}) for _ in range(2)]
+        self.assertTrue(all(formulario.is_valid() for formulario in formularios))
+        formularios[0].abrir_pedido(self.usuario)
+        with self.assertRaises(MesaNoDisponible):
+            formularios[1].abrir_pedido(self.usuario)
+        self.assertEqual(mesa_libre.pedidos_set.count(), 1)
+
+    def test_si_ganan_la_mesa_se_avisa_en_pantalla(self):
+        mesa_libre = Mesas.objects.create(numero=2)
+        with patch.object(Mesas, 'ocupar_si_esta_libre', side_effect=MesaNoDisponible(mesa_libre)):
+            respuesta = self.client.post(reverse('iniciar_pedido'), {'tipo': 'MESA', 'mesa': mesa_libre.id})
+        self.assertContains(respuesta, 'La mesa 2 no está libre')
+        self.assertEqual(Pedidos.objects.count(), 1)
+
+    def test_preparar_desde_una_pantalla_vieja_no_devuelve_el_pedido_a_cocina(self):
+        self.agregar(2)
+        self.pedido.cambiar_estado('LISTO')
+        respuesta = self.client.post(reverse('cambiar_estado_pedido', args=[self.pedido.id]), {
+            'estado': 'PREPARANDO', 'estado_en_pantalla': 'PENDIENTE', 'next': reverse('pedido'),
+        }, follow=True)
+        self.assertContains(respuesta, 'la pantalla estaba desactualizada')
+        self.pedido.refresh_from_db()
+        self.assertEqual(self.pedido.estado, 'LISTO')
+        self.assertFalse(self.pedido.detalles_para_preparar.exists())
+
+    def test_las_pantallas_mandan_el_estado_que_muestran(self):
+        self.agregar(1)
+        for direccion in (reverse('pedido'), reverse('cocina'), reverse('ticket_pedido', args=[self.pedido.id])):
+            self.assertContains(self.client.get(direccion), 'name="estado_en_pantalla" value="PENDIENTE"')
+
+    def test_editar_un_producto_no_pisa_lo_que_se_vendio_mientras_tanto(self):
+        formulario = productoForm(
+            {'nombre': 'IPA', 'categoria': self.categoria.id, 'precio': 2000, 'costo': 400, 'stock_minimo': 5, 'activo': 'on'},
+            instance=Productos.objects.get(id=self.ipa.id),
+        )
+        self.assertTrue(formulario.is_valid())
+        self.agregar(3)
+        formulario.guardar_cambios()
+        self.ipa.refresh_from_db()
+        self.assertEqual((self.ipa.precio, self.ipa.stock), (2000, 7))
+
+    def test_desactivar_un_producto_no_pisa_el_stock(self):
+        producto_en_pantalla = Productos.objects.get(id=self.ipa.id)
+        self.agregar(3)
+        producto_en_pantalla.alternar_activo()
+        self.ipa.refresh_from_db()
+        self.assertEqual((self.ipa.activo, self.ipa.stock), (False, 7))
+
+
+class DatosRarosTests(BaseBarTest):
+    def test_una_promo_de_otro_producto_no_descuenta_uno_sin_categoria(self):
+        sin_categoria = Productos.objects.create(nombre='Hielo', precio=1000, costo=100, stock=5)
+        promocion = Promocion.objects.create(
+            nombre='Solo IPA', tipo='PRECIO_FIJO', precio_fijo=1, hora_desde=time(0), hora_hasta=time(0),
+        )
+        promocion.productos.add(self.ipa)
+        self.assertEqual(Promocion.vigente_para(self.ipa), promocion)
+        self.assertIsNone(Promocion.vigente_para(sin_categoria))
+
+    def test_un_backup_renombrado_a_mano_no_rompe_la_pantalla(self):
+        with TemporaryDirectory() as carpeta, override_settings(CARPETA_DE_BACKUPS=carpeta):
+            for nombre in ('contracultura-copia.sqlite3', 'contracultura-2026-01-02_03-04-05.sqlite3'):
+                (Path(carpeta) / nombre).touch()
+            respuesta = self.client.get(reverse('backups'))
+        self.assertContains(respuesta, '02/01/2026')
+        self.assertNotContains(respuesta, 'contracultura-copia')
+
+    def test_reponer_una_cantidad_imposible_avisa(self):
+        for campo in ('cantidad', 'nuevo_stock_minimo'):
+            respuesta = self.client.post(reverse('reponer_stock', args=[self.ipa.id]), {'cantidad': 1, campo: '9' * 30})
+            self.assertEqual(respuesta.status_code, 200)
+        self.assertEqual(self.stock(), 10)
+
+    def test_una_direccion_de_vuelta_invalida_no_rompe(self):
+        self.agregar(1)
+        respuesta = self.client.post(
+            reverse('cambiar_estado_pedido', args=[self.pedido.id]), {'estado': 'LISTO', 'next': 'cualquiera'},
+        )
+        self.assertEqual(respuesta.status_code, 302)
+
+    def test_cocina_ignora_cantidades_sin_sentido(self):
+        self.agregar(1)
+        respuesta = self.client.post(reverse('cocina_listo', args=[self.pedido.id]), {'cantidades': '9' * 5000 + ':1'})
+        self.assertRedirects(respuesta, reverse('cocina'))
+
+    def test_agregar_sin_elegir_producto_avisa(self):
+        respuesta = self.client.post(reverse('ticket_pedido', args=[self.pedido.id]), {'cantidad': 1})
+        self.assertContains(respuesta, 'Producto: ')
+        self.assertFalse(self.pedido.detallepedido_set.exists())

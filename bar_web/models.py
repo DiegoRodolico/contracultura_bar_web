@@ -31,6 +31,11 @@ class EstadoInvalido(ErrorDelBar):
         super().__init__(f'"{estado}" no es un estado válido. Para entregar o cancelar usá sus botones.')
 
 
+class EstadoModificado(ErrorDelBar):
+    def __init__(self, pedido):
+        super().__init__(f'El pedido #{pedido.id} ya estaba en {pedido.get_estado_display().lower()}: la pantalla estaba desactualizada.')
+
+
 class CajaCerrada(ErrorDelBar):
     def __init__(self):
         super().__init__('No hay una caja abierta: abrila desde Caja para poder cobrar.')
@@ -43,7 +48,7 @@ class CajaYaAbierta(ErrorDelBar):
 
 class NadaParaComandar(ErrorDelBar):
     def __init__(self, pedido):
-        super().__init__(f'El pedido #{pedido.id} no tiene productos nuevos para mandar a la cocina.')
+        super().__init__(f'El pedido #{pedido.id} no tiene productos nuevos para la comanda.')
 
 
 class PedidoSinProductos(ErrorDelBar):
@@ -327,7 +332,7 @@ class EstadoPedido(models.TextChoices):
 
 
 ESTADOS_ABIERTOS = frozenset({EstadoPedido.PENDIENTE, EstadoPedido.PREPARANDO, EstadoPedido.LISTO})
-ESTADOS_EN_COCINA = frozenset({EstadoPedido.PENDIENTE, EstadoPedido.PREPARANDO})
+ESTADOS_EN_COCINA = frozenset({EstadoPedido.PENDIENTE, EstadoPedido.PREPARANDO, EstadoPedido.ENTREGADO})
 ESTADOS_CERRADOS = frozenset({EstadoPedido.ENTREGADO, EstadoPedido.CANCELADO})
 
 SIGUIENTE_ESTADO = {
@@ -372,6 +377,12 @@ class Mesas(models.Model):
     def ocupar(self):
         self.estado = EstadoMesa.OCUPADA
         self.save()
+
+    def ocupar_si_esta_libre(self):
+        self.refresh_from_db()
+        if self.estado != EstadoMesa.LIBRE:
+            raise MesaNoDisponible(self)
+        self.ocupar()
 
     def liberar(self):
         self.estado = EstadoMesa.LIBRE
@@ -509,12 +520,14 @@ class Pedidos(models.Model):
             self.estado = {EstadoPedido.LISTO: EstadoPedido.PENDIENTE}.get(self.estado, self.estado)
             return
         self.entro_a_cocina = None
-        if self.detallepedido_set.exists():
+        if self.abierto and self.detallepedido_set.exists():
             self.estado = EstadoPedido.LISTO
 
     @transaction.atomic
     def marcar_preparado(self, cantidades_en_pantalla):
-        self.verificar_abierto()
+        self.refresh_from_db()
+        if self.estado == EstadoPedido.CANCELADO:
+            raise PedidoCerrado(self)
         for detalle in self.detalles_para_preparar.filter(id__in=cantidades_en_pantalla):
             detalle.marcar_lista(cantidades_en_pantalla[detalle.id])
         self._actualizar_segun_cocina()
@@ -545,8 +558,10 @@ class Pedidos(models.Model):
         self.save()
 
     @transaction.atomic
-    def cambiar_estado(self, estado_nuevo):
+    def cambiar_estado(self, estado_nuevo, estado_en_pantalla=None):
         self.verificar_abierto()
+        if estado_en_pantalla and estado_en_pantalla != self.estado:
+            raise EstadoModificado(self)
         if estado_nuevo not in ESTADOS_ABIERTOS:
             raise EstadoInvalido(estado_nuevo)
         if estado_nuevo == EstadoPedido.LISTO:
@@ -698,12 +713,9 @@ class Pedidos(models.Model):
     @transaction.atomic
     def cambiar_de_mesa(self, mesa_nueva):
         self.verificar_abierto()
-        mesa_nueva.refresh_from_db()
-        if mesa_nueva.estado != EstadoMesa.LIBRE:
-            raise MesaNoDisponible(mesa_nueva)
+        mesa_nueva.ocupar_si_esta_libre()
         if self.mesa:
             self.mesa.liberar()
-        mesa_nueva.ocupar()
         self.mesa = mesa_nueva
         self.tipo = TipoPedido.MESA
         self.save()
@@ -741,6 +753,21 @@ class Pedidos(models.Model):
         self._finalizar(EstadoPedido.CANCELADO, usuario)
 
 
+class NivelDeStock(models.IntegerChoices):
+    AGOTADO = 0, 'Agotado'
+    CRITICO = 1, 'Crítico'
+    BAJO = 2, 'Bajo'
+    NORMAL = 3, 'Normal'
+
+
+COLOR_SEGUN_NIVEL = {
+    NivelDeStock.AGOTADO: 'danger',
+    NivelDeStock.CRITICO: 'warning',
+    NivelDeStock.BAJO: 'info',
+    NivelDeStock.NORMAL: 'success',
+}
+
+
 class Productos(models.Model):
     nombre = models.CharField(max_length=100)
     categoria = models.ForeignKey(Categorias, models.PROTECT, blank=True, null=True)
@@ -754,6 +781,37 @@ class Productos(models.Model):
 
     def __str__(self):
         return self.nombre
+
+    @classmethod
+    def con_stock_bajo(cls):
+        return cls.objects.filter(activo=True, stock__lte=F('stock_minimo')).order_by(
+            (F('stock_minimo') - F('stock')).desc(), 'nombre',
+        )
+
+    @property
+    def nivel(self):
+        stock, stock_minimo = self.stock or 0, self.stock_minimo or 0
+        if stock <= 0:
+            return NivelDeStock.AGOTADO
+        if stock > stock_minimo:
+            return NivelDeStock.NORMAL
+        return {True: NivelDeStock.CRITICO, False: NivelDeStock.BAJO}[stock <= stock_minimo / 2]
+
+    @property
+    def nivel_label(self):
+        return self.nivel.label
+
+    @property
+    def nivel_color(self):
+        return COLOR_SEGUN_NIVEL[self.nivel]
+
+    @property
+    def diferencia(self):
+        return (self.stock_minimo or 0) - (self.stock or 0)
+
+    @property
+    def margen(self):
+        return self.precio - self.costo
 
     @transaction.atomic
     def _mover_stock(self, cantidad, tipo, pedido=None, motivo='', usuario=None):
@@ -806,7 +864,7 @@ class Productos(models.Model):
 
     def alternar_activo(self):
         self.activo = not self.activo
-        self.save()
+        self.save(update_fields=['activo'])
 
 
 class TipoPromocion(models.TextChoices):
@@ -865,19 +923,16 @@ class Promocion(models.Model):
         return self.activa and dentro_del_horario
 
     @classmethod
-    def vigentes_ahora(cls):
+    def vigentes(cls, momento=None):
         promociones_activas = cls.objects.filter(activa=True).prefetch_related('categorias', 'productos')
-        return [promocion for promocion in promociones_activas if promocion.esta_vigente()]
+        return [promocion for promocion in promociones_activas if promocion.esta_vigente(momento)]
 
     def incluye(self, producto):
         return producto in self.productos.all() or producto.categoria in self.categorias.all()
 
     @classmethod
     def vigente_para(cls, producto, momento=None):
-        promociones_del_producto = cls.objects.filter(activa=True).filter(
-            Q(productos=producto) | Q(categorias=producto.categoria_id)
-        ).distinct()
-        return next((promocion for promocion in promociones_del_producto if promocion.esta_vigente(momento)), None)
+        return next((promocion for promocion in cls.vigentes(momento) if promocion.incluye(producto)), None)
 
     def _descuento_precio_fijo(self, precio_unitario, cantidad):
         return max(precio_unitario - self.precio_fijo, 0) * cantidad
@@ -894,7 +949,7 @@ class Promocion(models.Model):
 
     def alternar_activa(self):
         self.activa = not self.activa
-        self.save()
+        self.save(update_fields=['activa'])
 
     @transaction.atomic
     def eliminar(self):

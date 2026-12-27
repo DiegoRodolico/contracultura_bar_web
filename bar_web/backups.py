@@ -24,7 +24,7 @@ class CopiaExtraFallida(ErrorDelBar):
 
 
 class CarpetaDeBackups:
-    PATRON = 'contracultura-*.sqlite3'
+    PATRON = 'contracultura-{0}{0}-{0}-{0}_{0}-{0}-{0}.sqlite3'.format('[0-9][0-9]')
     FORMATO_DEL_NOMBRE = 'contracultura-%Y-%m-%d_%H-%M-%S.sqlite3'
 
     def __init__(self, ruta):

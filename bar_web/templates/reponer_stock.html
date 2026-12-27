@@ -37,10 +37,10 @@
                             <tr>
                                 <th class="text-muted" style="width: 50%;">Stock actual</th>
                                 <td>
-                                    <span class="badge bg-{{ nivel_color }} fs-6">
+                                    <span class="badge bg-{{ producto.nivel_color }} fs-6">
                                         {{ stock_anterior|default_if_none:"0" }}
                                     </span>
-                                    <span class="text-muted small ms-1">({{ nivel_label }})</span>
+                                    <span class="text-muted small ms-1">({{ producto.nivel_label }})</span>
                                 </td>
                             </tr>
                             <tr>
@@ -78,43 +78,43 @@
                         {% csrf_token %}
                         <input type="hidden" name="next" value="{{ url_de_vuelta }}">
 
-                        {% if form.non_field_errors %}
+                        {% if formulario_reponer.non_field_errors %}
                             <div class="alert alert-danger">
-                                {{ form.non_field_errors }}
+                                {{ formulario_reponer.non_field_errors }}
                             </div>
                         {% endif %}
 
                         <div class="mb-3">
-                            <label for="{{ form.cantidad.id_for_label }}" class="form-label">
-                                {{ form.cantidad.label }}
+                            <label for="{{ formulario_reponer.cantidad.id_for_label }}" class="form-label">
+                                {{ formulario_reponer.cantidad.label }}
                             </label>
-                            {{ form.cantidad }}
-                            {% if form.cantidad.help_text %}
-                                <div class="form-text">{{ form.cantidad.help_text }}</div>
+                            {{ formulario_reponer.cantidad }}
+                            {% if formulario_reponer.cantidad.help_text %}
+                                <div class="form-text">{{ formulario_reponer.cantidad.help_text }}</div>
                             {% endif %}
-                            {% if form.cantidad.errors %}
+                            {% if formulario_reponer.cantidad.errors %}
                                 <div class="invalid-feedback d-block">
-                                    {{ form.cantidad.errors|join:", " }}
+                                    {{ formulario_reponer.cantidad.errors|join:", " }}
                                 </div>
                             {% endif %}
                         </div>
 
                         <div class="mb-3">
-                            <label for="{{ form.motivo.id_for_label }}" class="form-label">{{ form.motivo.label }}</label>
-                            {{ form.motivo }}
+                            <label for="{{ formulario_reponer.motivo.id_for_label }}" class="form-label">{{ formulario_reponer.motivo.label }}</label>
+                            {{ formulario_reponer.motivo }}
                         </div>
 
                         <div class="mb-3">
-                            <label for="{{ form.nuevo_stock_minimo.id_for_label }}" class="form-label">
-                                {{ form.nuevo_stock_minimo.label }}
+                            <label for="{{ formulario_reponer.nuevo_stock_minimo.id_for_label }}" class="form-label">
+                                {{ formulario_reponer.nuevo_stock_minimo.label }}
                             </label>
-                            {{ form.nuevo_stock_minimo }}
-                            {% if form.nuevo_stock_minimo.help_text %}
-                                <div class="form-text">{{ form.nuevo_stock_minimo.help_text }}</div>
+                            {{ formulario_reponer.nuevo_stock_minimo }}
+                            {% if formulario_reponer.nuevo_stock_minimo.help_text %}
+                                <div class="form-text">{{ formulario_reponer.nuevo_stock_minimo.help_text }}</div>
                             {% endif %}
-                            {% if form.nuevo_stock_minimo.errors %}
+                            {% if formulario_reponer.nuevo_stock_minimo.errors %}
                                 <div class="invalid-feedback d-block">
-                                    {{ form.nuevo_stock_minimo.errors|join:", " }}
+                                    {{ formulario_reponer.nuevo_stock_minimo.errors|join:", " }}
                                 </div>
                             {% endif %}
                         </div>
@@ -147,7 +147,7 @@
 {% block extra_js %}
 <script>
     (function() {
-        const input = document.getElementById('{{ form.cantidad.id_for_label }}');
+        const input = document.getElementById('{{ formulario_reponer.cantidad.id_for_label }}');
         const out = document.getElementById('stock_resultante');
         const base = {{ stock_anterior|default_if_none:0 }};
         if (input && out) {

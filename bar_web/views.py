@@ -4,11 +4,12 @@ from django.conf import settings
 from django.contrib.auth import update_session_auth_hash
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied
+from django.http import HttpResponseRedirect
 from django.shortcuts import render, redirect, resolve_url, get_object_or_404
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.formats import number_format
-from django.db.models import Avg, Count, Max, Sum, F, Q, Case, When, Value, IntegerField, Prefetch
+from django.db.models import Avg, Count, Max, Sum, F, Q, Prefetch
 from django.contrib import messages
 from django.db import transaction
 from django.utils.http import url_has_allowed_host_and_scheme, urlencode
@@ -17,10 +18,9 @@ from collections import Counter
 from datetime import datetime, time, timedelta
 from django.core.paginator import Paginator
 from .models import (
-    EstadoPedido,
     Clientes, Productos, Mesas, Pedidos, Categorias, DetallePedido, MovimientosInventario, TipoMovimiento,
     Reservas, EstadoReserva, EstadoMesa, Cajas, CajaCerrada, EstadoCaja, TipoMovimientoCaja, Configuracion, Promocion,
-    MovimientosCaja, Perfil, ErrorDelBar, PedidoCerrado, ESTADOS_ABIERTOS, ESTADOS_CERRADOS,
+    MovimientosCaja, Perfil, ErrorDelBar, PedidoCerrado, NivelDeStock, ESTADOS_ABIERTOS, ESTADOS_CERRADOS,
 )
 from .forms import (
     clienteForm, pedidoForm, iniciarPedidoForm, editarDetalleForm, reponerStockForm,
@@ -36,49 +36,6 @@ from .analytics import (
 )
 
 
-NIVEL_AGOTADO = 0
-NIVEL_CRITICO = 1
-NIVEL_BAJO = 2
-NIVEL_NORMAL = 3
-
-NIVEL_LABELS = {
-    NIVEL_AGOTADO: ('Agotado', 'danger'),
-    NIVEL_CRITICO: ('Crítico', 'warning'),
-    NIVEL_BAJO: ('Bajo', 'info'),
-    NIVEL_NORMAL: ('Normal', 'success'),
-}
-
-
-def nivel_stock(stock, stock_minimo):
-    if stock is None or stock <= 0:
-        return NIVEL_AGOTADO
-    if stock_minimo and stock <= stock_minimo / 2:
-        return NIVEL_CRITICO
-    if stock <= (stock_minimo or 0):
-        return NIVEL_BAJO
-    return NIVEL_NORMAL
-
-
-def productos_con_stock_bajo(solo_activos=True):
-    qs = Productos.objects.all()
-    if solo_activos:
-        qs = qs.filter(activo=True)
-    qs = qs.annotate(
-        diferencia=F('stock_minimo') - F('stock'),
-    ).filter(
-        stock__lte=F('stock_minimo')
-    ).order_by('-diferencia', 'nombre')
-
-    for p in qs:
-        p.nivel = nivel_stock(p.stock, p.stock_minimo)
-        p.nivel_label, p.nivel_color = NIVEL_LABELS[p.nivel]
-        try:
-            p.margen = (p.precio or 0) - (p.costo or 0)
-        except TypeError:
-            p.margen = 0
-    return qs
-
-
 def obtener_url_de_vuelta(request, url_por_defecto):
     next_url = request.POST.get('next') or request.GET.get('next') or ''
     es_de_este_sitio = url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()})
@@ -86,7 +43,12 @@ def obtener_url_de_vuelta(request, url_por_defecto):
 
 
 def volver_a_next(request, url_por_defecto):
-    return redirect(obtener_url_de_vuelta(request, url_por_defecto))
+    return HttpResponseRedirect(obtener_url_de_vuelta(request, url_por_defecto))
+
+
+@transaction.atomic
+def guardar_si_es_valido(formulario):
+    return formulario.is_valid() and formulario.save()
 
 
 def en_pesos(monto):
@@ -100,16 +62,11 @@ def dashboard(request):
     pedidos_abiertos = Pedidos.objects.filter(estado__in=ESTADOS_ABIERTOS)
 
     total_facturado_hoy = Pedidos.objects.filter(estado='ENTREGADO', fecha_cierre__gte=inicio_hoy).aggregate(
-        s=Sum('total')
-    )['s'] or 0
+        suma=Sum('total')
+    )['suma'] or 0
 
-    stock_critico_qs = productos_con_stock_bajo()
-    stock_critico_count = stock_critico_qs.count()
-    stock_critico_top = list(stock_critico_qs[:5])
-
-    agotados_count = sum(1 for p in stock_critico_qs if p.nivel == NIVEL_AGOTADO)
-    criticos_count = sum(1 for p in stock_critico_qs if p.nivel == NIVEL_CRITICO)
-    bajos_count = sum(1 for p in stock_critico_qs if p.nivel == NIVEL_BAJO)
+    productos_con_stock_bajo = list(Productos.con_stock_bajo())
+    cantidad_por_nivel = Counter(producto.nivel for producto in productos_con_stock_bajo)
 
     Reservas.actualizar_estado_mesas()
     mesas_ocupadas = Mesas.objects.filter(estado='OCUPADA')
@@ -120,20 +77,20 @@ def dashboard(request):
     context = {
         'pedidos_abiertos_count': pedidos_abiertos.count(),
         'total_facturado_hoy': total_facturado_hoy,
-        'stock_critico_count': stock_critico_count,
-        'stock_agotados_count': agotados_count,
-        'stock_criticos_count': criticos_count,
-        'stock_bajos_count': bajos_count,
+        'stock_critico_count': len(productos_con_stock_bajo),
+        'stock_agotados_count': cantidad_por_nivel[NivelDeStock.AGOTADO],
+        'stock_criticos_count': cantidad_por_nivel[NivelDeStock.CRITICO],
+        'stock_bajos_count': cantidad_por_nivel[NivelDeStock.BAJO],
         'mesas_ocupadas_count': mesas_ocupadas.count(),
         'mesas_libres_count': mesas_libres,
-        'stock_critico': stock_critico_top,
+        'stock_critico': productos_con_stock_bajo[:5],
         'ultimos_pedidos': ultimos_pedidos,
     }
     return render(request, 'dashboard.html', context)
 
 
 def stock_critico(request):
-    productos = productos_con_stock_bajo()
+    productos = Productos.con_stock_bajo()
     return render(request, 'stock_critico.html', {
         'productos': productos,
         'total_productos': productos.count(),
@@ -193,20 +150,12 @@ def reponer(request):
     q = (request.GET.get('q') or '').strip()
     categoria_id = request.GET.get('categoria') or ''
 
-    if modo == MODO_CRITICOS:
-        qs = productos_con_stock_bajo()
-    else:
-        qs = Productos.objects.filter(activo=True).order_by('nombre')
-        for p in qs:
-            p.nivel = nivel_stock(p.stock, p.stock_minimo)
-            p.nivel_label, p.nivel_color = NIVEL_LABELS[p.nivel]
-            try:
-                p.margen = (p.precio or 0) - (p.costo or 0)
-            except TypeError:
-                p.margen = 0
-            p.diferencia = (p.stock_minimo or 0) - (p.stock or 0)
+    productos_segun_modo = {
+        MODO_CRITICOS: Productos.con_stock_bajo(),
+        MODO_TODOS: Productos.objects.filter(activo=True).order_by('nombre'),
+    }[modo].select_related('categoria')
 
-    productos = [producto for producto in qs if q.lower() in producto.nombre.lower()]
+    productos = [producto for producto in productos_segun_modo if q.lower() in producto.nombre.lower()]
     lista_categorias = Categorias.objects.order_by('nombre')
     ids_de_categorias = frozenset(str(categoria.id) for categoria in lista_categorias)
 
@@ -239,12 +188,12 @@ def reponer_stock(request, producto_id):
     stock_anterior = producto.stock or 0
 
     if request.method == 'POST':
-        form = reponerStockForm(request.POST)
-        if form.is_valid():
-            cantidad = form.cleaned_data['cantidad']
-            nuevo_minimo = form.cleaned_data.get('nuevo_stock_minimo')
+        formulario_reponer = reponerStockForm(request.POST)
+        if formulario_reponer.is_valid():
+            cantidad = formulario_reponer.cleaned_data['cantidad']
+            nuevo_minimo = formulario_reponer.cleaned_data.get('nuevo_stock_minimo')
 
-            producto.reponer(cantidad, motivo=form.cleaned_data['motivo'], usuario=request.user)
+            producto.reponer(cantidad, motivo=formulario_reponer.cleaned_data['motivo'], usuario=request.user)
             if nuevo_minimo is not None:
                 producto.stock_minimo = nuevo_minimo
                 producto.save(update_fields=['stock_minimo'])
@@ -255,18 +204,12 @@ def reponer_stock(request, producto_id):
             )
             return volver_a_next(request, 'stock_critico')
     else:
-        form = reponerStockForm(initial={'nuevo_stock_minimo': producto.stock_minimo})
-
-    nivel = nivel_stock(producto.stock, producto.stock_minimo)
-    nivel_label, nivel_color = NIVEL_LABELS[nivel]
+        formulario_reponer = reponerStockForm(initial={'nuevo_stock_minimo': producto.stock_minimo})
 
     return render(request, 'reponer_stock.html', {
         'producto': producto,
         'stock_anterior': stock_anterior,
-        'form': form,
-        'nivel': nivel,
-        'nivel_label': nivel_label,
-        'nivel_color': nivel_color,
+        'formulario_reponer': formulario_reponer,
         'url_de_vuelta': obtener_url_de_vuelta(request, 'stock_critico'),
     })
 
@@ -363,10 +306,9 @@ def reservas(request):
 def reserva_nueva(request):
     formulario_reserva = reservaForm(request.POST or None, initial={'mesa': request.GET.get('mesa')})
 
-    if request.method == 'POST' and formulario_reserva.is_valid():
-        reserva_nueva = formulario_reserva.save()
+    if request.method == 'POST' and guardar_si_es_valido(formulario_reserva):
         Reservas.actualizar_estado_mesas()
-        messages.success(request, f'Reserva de {reserva_nueva.nombre} guardada.')
+        messages.success(request, f'Reserva de {formulario_reserva.instance.nombre} guardada.')
         return redirect('reservas')
 
     return render(request, 'formulario.html', {
@@ -381,8 +323,7 @@ def reserva_editar(request, reserva_id):
     reserva_actual = get_object_or_404(Reservas, id=reserva_id, estado=EstadoReserva.ACTIVA)
     formulario_reserva = reservaForm(request.POST or None, instance=reserva_actual)
 
-    if request.method == 'POST' and formulario_reserva.is_valid():
-        formulario_reserva.save()
+    if request.method == 'POST' and guardar_si_es_valido(formulario_reserva):
         Reservas.actualizar_estado_mesas()
         messages.success(request, f'Reserva de {reserva_actual.nombre} actualizada.')
         return redirect('reservas')
@@ -465,7 +406,7 @@ def editar_cliente(request, cliente_id):
     cliente_actual = get_object_or_404(Clientes, id=cliente_id)
     formulario_cliente = clienteForm(request.POST or None, instance=cliente_actual)
     if formulario_cliente.is_valid():
-        formulario_cliente.save()
+        formulario_cliente.guardar_cambios()
         messages.success(request, f'Cliente "{cliente_actual.nombre}" actualizado.')
         return redirect('cliente')
     return render(request, 'editar_cliente.html', {
@@ -516,53 +457,31 @@ def pedido(request):
     q = (request.GET.get('q') or '').strip()
     estado = (request.GET.get('estado') or '').strip()
 
-    activos_estados = ESTADOS_ABIERTOS
-    cerrados_estados = ESTADOS_CERRADOS
+    pedidos_activos = Pedidos.objects.filter(estado__in=ESTADOS_ABIERTOS)
+    pedidos_cerrados = Pedidos.objects.filter(estado__in=ESTADOS_CERRADOS)
+    pedidos = {'activos': pedidos_activos, 'historial': pedidos_cerrados}[vista]
 
-    if vista == 'activos':
-        qs = Pedidos.objects.filter(estado__in=activos_estados)
-    else:
-        qs = Pedidos.objects.filter(estado__in=cerrados_estados)
+    if estado in ESTADOS_ABIERTOS | ESTADOS_CERRADOS:
+        pedidos = pedidos.filter(estado=estado)
 
-    if estado in (activos_estados | cerrados_estados):
-        qs = qs.filter(estado=estado)
+    if q.isdecimal():
+        pedidos = pedidos.filter(Q(id=int(q)) | Q(mesa__numero=int(q)))
+    elif q:
+        pedidos = pedidos.filter(cliente__nombre__icontains=q)
 
-    if q:
-        if q.isdecimal():
-            qs = qs.filter(Q(id=int(q)) | Q(mesa__numero=int(q)))
-        else:
-            qs = qs.filter(cliente__nombre__icontains=q)
-
-    qs = qs.select_related('mesa', 'cliente').order_by('-fecha_creacion')
-
-    activos_count = Pedidos.objects.filter(estado__in=activos_estados).count()
-    cerrados_count = Pedidos.objects.filter(estado__in=cerrados_estados).count()
-
-    page_obj = None
-    paginated = False
-    if vista == 'historial':
-        paginator = Paginator(qs, 20)
-        page_number = request.GET.get('page') or 1
-        try:
-            page_obj = paginator.page(int(page_number))
-        except Exception:
-            page_obj = paginator.page(1)
-        pedidos = page_obj.object_list
-        paginated = True
-    else:
-        pedidos = list(qs[:100])
+    pedidos_por_pagina = {'activos': 100, 'historial': 20}[vista]
+    pagina = Paginator(
+        pedidos.select_related('mesa', 'cliente').order_by('-fecha_creacion'), pedidos_por_pagina,
+    ).get_page(request.GET.get('page'))
 
     return render(request, 'pedido.html', {
-        'pedidos': pedidos,
+        'pedidos': pagina.object_list,
+        'pagina': pagina,
         'vista': vista,
         'q': q,
         'estado': estado,
-        'estados_activos': activos_estados,
-        'estados_cerrados': cerrados_estados,
-        'activos_count': activos_count,
-        'cerrados_count': cerrados_count,
-        'page_obj': page_obj,
-        'paginated': paginated,
+        'activos_count': pedidos_activos.count(),
+        'cerrados_count': pedidos_cerrados.count(),
     })
 
 
@@ -620,13 +539,11 @@ def iniciar_pedido(request):
         'observaciones': request.GET.get('observaciones'),
     })
     if request.method == 'POST' and formulario_inicial.is_valid():
-        with transaction.atomic():
-            formulario_inicial.instance.abierto_por = request.user
-            pedido_nuevo = formulario_inicial.save()
-            if pedido_nuevo.mesa:
-                pedido_nuevo.mesa.ocupar()
-
-        return redirect('ticket_pedido', pedido_id=pedido_nuevo.id)
+        try:
+            pedido_nuevo = formulario_inicial.abrir_pedido(request.user)
+            return redirect('ticket_pedido', pedido_id=pedido_nuevo.id)
+        except ErrorDelBar as error:
+            formulario_inicial.add_error('mesa', str(error))
 
     mesas, mesas_libres, mesas_ocupadas, mesas_reservadas = _mesas_para_grid()
 
@@ -639,21 +556,21 @@ def iniciar_pedido(request):
     })
 
 
-COLOR_SEGUN_NIVEL = {
-    NIVEL_AGOTADO: 'danger',
-    NIVEL_CRITICO: 'danger',
-    NIVEL_BAJO: 'warning-emphasis',
-    NIVEL_NORMAL: 'muted',
+COLOR_DEL_STOCK = {
+    NivelDeStock.AGOTADO: 'danger',
+    NivelDeStock.CRITICO: 'danger',
+    NivelDeStock.BAJO: 'warning-emphasis',
+    NivelDeStock.NORMAL: 'muted',
 }
 
 
 def productos_para_cargar():
-    promociones_vigentes = Promocion.vigentes_ahora()
+    promociones_vigentes = Promocion.vigentes()
     return [
         {
             'producto': producto,
             'agotado': (producto.stock or 0) <= 0,
-            'color_del_stock': COLOR_SEGUN_NIVEL[nivel_stock(producto.stock, producto.stock_minimo)],
+            'color_del_stock': COLOR_DEL_STOCK[producto.nivel],
             'promocion': next((promocion for promocion in promociones_vigentes if promocion.incluye(producto)), None),
         }
         for producto in Productos.objects.filter(activo=True).select_related('categoria').order_by('categoria__nombre', 'nombre')
@@ -794,7 +711,7 @@ def juntar_pedidos(request, pedido_id):
 def cambiar_estado_pedido(request, pedido_id):
     pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
     try:
-        pedido_actual.cambiar_estado(request.POST.get('estado'))
+        pedido_actual.cambiar_estado(request.POST.get('estado'), request.POST.get('estado_en_pantalla'))
         messages.success(request, f'Pedido #{pedido_actual.id}: {pedido_actual.get_estado_display()}.')
     except ErrorDelBar as error:
         messages.error(request, str(error))
@@ -814,14 +731,14 @@ def cocina_listo(request, pedido_id):
     pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
     cantidades_en_pantalla = {
         int(detalle_id): int(cantidad)
-        for detalle_id, cantidad in re.findall(r'(\d+):(\d+)', request.POST.get('cantidades', ''))
+        for detalle_id, cantidad in re.findall(r'(\d{1,9}):(\d{1,9})', request.POST.get('cantidades', ''))
     }
     try:
         pedido_actual.marcar_preparado(cantidades_en_pantalla)
-        if pedido_actual.estado == EstadoPedido.LISTO:
-            messages.success(request, f'Pedido #{pedido_actual.id} listo.')
-        else:
+        if pedido_actual.entro_a_cocina:
             messages.warning(request, f'El pedido #{pedido_actual.id} todavía tiene productos para preparar.')
+        else:
+            messages.success(request, f'Pedido #{pedido_actual.id} listo.')
     except ErrorDelBar as error:
         messages.error(request, str(error))
     return redirect('cocina')
@@ -1007,7 +924,7 @@ def producto_editar(request, producto_id):
     formulario_producto = productoForm(request.POST or None, instance=producto_actual)
 
     if request.method == 'POST' and formulario_producto.is_valid():
-        formulario_producto.save()
+        formulario_producto.guardar_cambios()
         messages.success(request, f'Producto "{producto_actual.nombre}" actualizado.')
         return redirect('producto')
 

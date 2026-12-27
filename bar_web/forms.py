@@ -4,6 +4,7 @@ from decimal import Decimal
 from django import forms
 from django.contrib.auth.forms import SetPasswordForm, UserCreationForm
 from django.contrib.auth.models import User
+from django.db import transaction
 from django.db.models import Q, TextChoices
 from django.utils import timezone
 from .models import (
@@ -12,6 +13,8 @@ from .models import (
     DiaDeLaSemana, EstadoMesa, ESTADOS_ABIERTOS, Perfil, Rol,
 )
 
+
+MAXIMO_DE_UNIDADES = 100000
 
 AYUDA_DEL_ROL = (
     'Mozo: pedidos, mesas, reservas y cobrar. '
@@ -73,7 +76,12 @@ class claveForm(SetPasswordForm):
             campo.widget.attrs['class'] = 'form-control'
 
 
-class clienteForm(forms.ModelForm):
+class formularioDeCambios(forms.ModelForm):
+    def guardar_cambios(self):
+        self.instance.save(update_fields=self.changed_data)
+
+
+class clienteForm(formularioDeCambios):
     class Meta:
         model = Clientes
         fields = ['nombre', 'telefono']
@@ -113,6 +121,13 @@ class iniciarPedidoForm(forms.ModelForm):
         self.fields['cliente'].queryset = Clientes.objects.order_by('nombre')
         self.fields['cliente'].empty_label = '— Sin cliente —'
 
+    @transaction.atomic
+    def abrir_pedido(self, usuario):
+        if self.instance.mesa:
+            self.instance.mesa.ocupar_si_esta_libre()
+        self.instance.abierto_por = usuario
+        return self.save()
+
     def clean_mesa(self):
         mesa = self.cleaned_data.get('mesa')
         tipo = self.cleaned_data.get('tipo')
@@ -150,6 +165,7 @@ class pedidoForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         self.fields['producto'].queryset = Productos.objects.filter(activo=True).order_by('nombre')
         self.fields['producto'].empty_label = 'Elegí un producto'
+        self.fields['producto'].required = True
         self.fields['cantidad'].initial = 1
 
     def clean_cantidad(self):
@@ -178,6 +194,7 @@ class editarDetalleForm(forms.ModelForm):
 class reponerStockForm(forms.Form):
     cantidad = forms.IntegerField(
         min_value=1,
+        max_value=MAXIMO_DE_UNIDADES,
         label='Cantidad a reponer',
         help_text='Se sumará al stock actual.',
         widget=forms.NumberInput(attrs={'class': 'form-control', 'min': '1', 'autofocus': True}),
@@ -191,6 +208,7 @@ class reponerStockForm(forms.Form):
     nuevo_stock_minimo = forms.IntegerField(
         required=False,
         min_value=0,
+        max_value=MAXIMO_DE_UNIDADES,
         label='Nuevo stock mínimo (opcional)',
         help_text='Dejar vacío para no modificarlo.',
         widget=forms.NumberInput(attrs={'class': 'form-control', 'min': '0'}),
@@ -202,7 +220,7 @@ class reponerStockForm(forms.Form):
             raise forms.ValidationError('La cantidad debe ser mayor a 0.')
         return cantidad
 
-class productoForm(forms.ModelForm):
+class productoForm(formularioDeCambios):
     class Meta:
         model = Productos
         fields = ['nombre', 'categoria', 'precio', 'costo', 'stock', 'stock_minimo', 'descripcion', 'activo']
@@ -316,6 +334,7 @@ class ajusteStockForm(forms.Form):
     )
     cantidad = forms.IntegerField(
         min_value=0,
+        max_value=MAXIMO_DE_UNIDADES,
         label='Cantidad',
         help_text='Pérdida: unidades perdidas. Conteo físico: unidades que contaste.',
         widget=forms.NumberInput(attrs={'class': 'form-control', 'min': '0'}),
