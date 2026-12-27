@@ -13,7 +13,7 @@
                 <div class="card-body">
                     <div class="text-muted small">Pedidos abiertos</div>
                     <div class="display-6 fw-bold text-primary">{{ pedidos_abiertos_count }}</div>
-                    <a href="/pedido" class="small">Ver pedidos &rarr;</a>
+                    <a href="{% url 'pedido' %}" class="small">Ver pedidos &rarr;</a>
                 </div>
             </div>
         </div>
@@ -34,7 +34,7 @@
                     <div class="display-6 fw-bold text-warning">
                         {{ mesas_ocupadas_count }} <span class="text-muted fs-5">/ {{ mesas_libres_count }}</span>
                     </div>
-                    <a href="/mesas" class="small">Ver mesas &rarr;</a>
+                    <a href="{% url 'mesas' %}" class="small">Ver mesas &rarr;</a>
                 </div>
             </div>
         </div>
@@ -54,24 +54,24 @@
     <div class="row g-3 mb-4">
         <div class="col-md-12">
             <div class="d-flex flex-wrap gap-2">
-                <a href="/iniciar_pedido" class="btn btn-primary">
+                <a href="{% url 'iniciar_pedido' %}" class="btn btn-primary">
                     + Nuevo pedido
                 </a>
                 {% if puede.producto %}
-                <a href="/producto" class="btn btn-outline-secondary">
+                <a href="{% url 'producto' %}" class="btn btn-outline-secondary">
                     Productos
                 </a>
                 <a href="{% url 'reponer' %}" class="btn btn-outline-secondary">
                     Reponer stock
                 </a>
                 {% endif %}
-                <a href="/cliente" class="btn btn-outline-secondary">
+                <a href="{% url 'cliente' %}" class="btn btn-outline-secondary">
                     Clientes
                 </a>
-                <a href="/mesas" class="btn btn-outline-secondary">
+                <a href="{% url 'mesas' %}" class="btn btn-outline-secondary">
                     Mesas
                 </a>
-                <a href="/pedido" class="btn btn-outline-secondary">
+                <a href="{% url 'pedido' %}" class="btn btn-outline-secondary">
                     Pedidos
                 </a>
             </div>

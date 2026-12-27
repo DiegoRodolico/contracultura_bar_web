@@ -1,9 +1,9 @@
 asgiref==3.12.1
-Django==6.1
+Django==6.1.4
 numpy==2.5.3
 pandas==3.0.5
 python-dateutil==2.9.0.post0
 six==1.17.0
-sqlparse==0.5.5
+sqlparse==0.6.1
 python-dotenv==1.2.4
 waitress==3.0.2

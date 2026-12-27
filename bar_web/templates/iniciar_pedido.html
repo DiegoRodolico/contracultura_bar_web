@@ -49,7 +49,7 @@
 
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
         <h4 class="mb-0">Iniciar pedido</h4>
-        <a href="/pedido" class="btn btn-outline-secondary btn-sm">&larr; Volver a pedidos</a>
+        <a href="{% url 'pedido' %}" class="btn btn-outline-secondary btn-sm">&larr; Volver a pedidos</a>
     </div>
 
     {% if formulario_inicial.non_field_errors %}
@@ -146,7 +146,7 @@
                 {% endif %}
                 {% else %}
                 <div class="text-muted text-center py-3">
-                    No hay mesas cargadas. Cargá mesas en <a href="/admin/bar_web/mesas/add/">el admin</a>.
+                    No hay mesas cargadas. Cargá mesas en <a href="{% url 'admin:bar_web_mesas_add' %}">el admin</a>.
                 </div>
                 {% endif %}
 
@@ -185,7 +185,7 @@
 
         <div class="d-flex gap-2">
             <button type="submit" class="btn btn-primary btn-lg">Iniciar pedido</button>
-            <a href="/pedido" class="btn btn-outline-secondary">Cancelar</a>
+            <a href="{% url 'pedido' %}" class="btn btn-outline-secondary">Cancelar</a>
         </div>
     </form>
 

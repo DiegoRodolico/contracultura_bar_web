@@ -77,7 +77,7 @@
     <div class="card shadow-sm">
         <div class="card-body text-muted text-center py-5">
             <h5>No hay mesas registradas</h5>
-            <p class="mb-0">Cargá mesas en <a href="/admin/bar_web/mesas/add/">el admin</a>.</p>
+            <p class="mb-0">Cargá mesas en <a href="{% url 'admin:bar_web_mesas_add' %}">el admin</a>.</p>
         </div>
     </div>
     {% endif %}
