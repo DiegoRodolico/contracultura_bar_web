@@ -1,4 +1,7 @@
 from django.conf import settings
+from django.contrib.auth import update_session_auth_hash
+from django.contrib.auth.models import User
+from django.core.exceptions import PermissionDenied
 from django.shortcuts import render, redirect, resolve_url, get_object_or_404
 from django.urls import reverse
 from django.utils import timezone
@@ -14,12 +17,12 @@ from django.core.paginator import Paginator
 from .models import (
     Clientes, Productos, Mesas, Pedidos, Categorias, DetallePedido, MovimientosInventario, TipoMovimiento,
     Reservas, EstadoReserva, EstadoMesa, Cajas, CajaCerrada, EstadoCaja, TipoMovimientoCaja, Configuracion, Promocion,
-    MovimientosCaja, ErrorDelBar, PedidoCerrado, ESTADOS_ABIERTOS, ESTADOS_CERRADOS,
+    MovimientosCaja, Perfil, ErrorDelBar, PedidoCerrado, ESTADOS_ABIERTOS, ESTADOS_CERRADOS,
 )
 from .forms import (
     clienteForm, pedidoForm, iniciarPedidoForm, editarDetalleForm, reponerStockForm,
     productoForm, categoriaForm, ajusteStockForm, filtroHistorialForm, reservaForm, observacionesPedidoForm,
-    FormaDeCobro, aumentoDePreciosForm, cambioDeMesaForm, juntarPedidosForm, aperturaCajaForm, cobroForm, movimientoCajaForm, cierreCajaForm, configuracionForm, promocionForm,
+    claveForm, usuarioEditarForm, usuarioNuevoForm, FormaDeCobro, aumentoDePreciosForm, cambioDeMesaForm, juntarPedidosForm, aperturaCajaForm, cobroForm, movimientoCajaForm, cierreCajaForm, configuracionForm, promocionForm,
 )
 from .backups import Backup
 from .precios import AumentoDePrecios
@@ -238,7 +241,7 @@ def reponer_stock(request, producto_id):
             cantidad = form.cleaned_data['cantidad']
             nuevo_minimo = form.cleaned_data.get('nuevo_stock_minimo')
 
-            producto.reponer(cantidad, motivo=form.cleaned_data['motivo'])
+            producto.reponer(cantidad, motivo=form.cleaned_data['motivo'], usuario=request.user)
             if nuevo_minimo is not None:
                 producto.stock_minimo = nuevo_minimo
                 producto.save(update_fields=['stock_minimo'])
@@ -279,7 +282,8 @@ def ajustar_stock(request, producto_id):
         stock_anterior = producto_actual.stock or 0
         accion = ACCION_SEGUN_TIPO_DE_AJUSTE[formulario_ajuste.cleaned_data['tipo']]
         try:
-            accion(producto_actual, formulario_ajuste.cleaned_data['cantidad'], formulario_ajuste.cleaned_data['motivo'])
+            datos = formulario_ajuste.cleaned_data
+            accion(producto_actual, datos['cantidad'], datos['motivo'], usuario=request.user)
             messages.success(request, f'Stock de "{producto_actual.nombre}": {stock_anterior} → {producto_actual.stock}.')
             return volver_a_next(request, f"{reverse('historial_stock')}?producto={producto_actual.id}")
         except ErrorDelBar as error:
@@ -305,7 +309,7 @@ def historial_stock(request):
     }
     movimientos = MovimientosInventario.objects.filter(
         fecha__gte=desde, **filtros_de_la_consulta
-    ).select_related('producto', 'pedido')
+    ).select_related('producto', 'pedido', 'usuario')
 
     resumen_por_tipo = {
         fila['tipo']: fila
@@ -614,6 +618,7 @@ def iniciar_pedido(request):
     })
     if request.method == 'POST' and formulario_inicial.is_valid():
         with transaction.atomic():
+            formulario_inicial.instance.abierto_por = request.user
             pedido_nuevo = formulario_inicial.save()
             if pedido_nuevo.mesa:
                 pedido_nuevo.mesa.ocupar()
@@ -663,6 +668,7 @@ def ticket_pedido(request, pedido_id):
                 formulario_pedido.cleaned_data['producto'],
                 formulario_pedido.cleaned_data['cantidad'],
                 formulario_pedido.cleaned_data['nota'],
+                usuario=request.user,
             )
             return redirect('ticket_pedido', pedido_id=pedido_actual.id)
         except ErrorDelBar as error:
@@ -712,7 +718,7 @@ def editar_detalle(request, detalle_id):
     if formulario_editar.is_valid():
         try:
             nota = formulario_editar.cleaned_data['nota'].replace('\r\n', '\n')
-            detalle.editar(formulario_editar.cleaned_data['cantidad'], nota)
+            detalle.editar(formulario_editar.cleaned_data['cantidad'], nota, usuario=request.user)
             return redirect(url_ticket)
         except ErrorDelBar as error:
             formulario_editar.add_error('cantidad', str(error))
@@ -728,7 +734,7 @@ def eliminar_detalle(request, detalle_id):
     detalle = get_object_or_404(DetallePedido, id=detalle_id)
     pedido_id = detalle.pedido.id
     try:
-        detalle.quitar()
+        detalle.quitar(usuario=request.user)
     except ErrorDelBar as error:
         messages.error(request, str(error))
     except DetallePedido.DoesNotExist:
@@ -741,9 +747,9 @@ def cambiar_unidades(request, detalle_id):
     detalle = get_object_or_404(DetallePedido, id=detalle_id)
     try:
         if request.POST.get('accion') == 'sumar':
-            detalle.pedido.agregar_producto(detalle.producto, 1)
+            detalle.pedido.agregar_producto(detalle.producto, 1, usuario=request.user)
         else:
-            detalle.restar_una()
+            detalle.restar_una(usuario=request.user)
     except ErrorDelBar as error:
         messages.error(request, str(error))
     return redirect('ticket_pedido', pedido_id=detalle.pedido_id)
@@ -773,7 +779,7 @@ def juntar_pedidos(request, pedido_id):
         return redirect('ticket_pedido', pedido_id=pedido_actual.id)
     pedido_destino = formulario_juntar.cleaned_data['pedido_destino']
     try:
-        pedido_actual.juntar_con(pedido_destino)
+        pedido_actual.juntar_con(pedido_destino, usuario=request.user)
         messages.success(request, f'El pedido #{pedido_actual.id} se juntó con el #{pedido_destino.id}.')
     except ErrorDelBar as error:
         messages.error(request, str(error))
@@ -901,7 +907,7 @@ def comanda_completa(request, pedido_id):
 def cancelar_pedido(request, pedido_id):
     pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
     try:
-        pedido_actual.cancelar()
+        pedido_actual.cancelar(usuario=request.user)
         messages.info(request, f'Pedido #{pedido_actual.id} cancelado y stock repuesto.')
     except ErrorDelBar as error:
         messages.warning(request, str(error))
@@ -1156,6 +1162,7 @@ def caja_cerrar(request):
         caja_actual.cerrar(
             formulario_cierre.cleaned_data['efectivo_contado'],
             formulario_cierre.cleaned_data['observaciones'],
+            usuario=request.user,
         )
         messages.success(request, f'{caja_actual} cerrada.')
         Backup.crear_y_avisar_si_falla(request)
@@ -1177,11 +1184,74 @@ def cajas_historial(request):
 
 def caja_detalle(request, caja_id):
     caja_elegida = get_object_or_404(Cajas, id=caja_id)
+    if not request.permisos['cajas_historial'] and caja_elegida != Cajas.objects.first():
+        raise PermissionDenied
     return render(request, 'caja_detalle.html', {
         'caja': caja_elegida,
         'movimientos': caja_elegida.movimientoscaja_set.select_related('pedido', 'usuario'),
         'resumen_por_medio_de_pago': caja_elegida.resumen_por_medio_de_pago(),
         'total_ventas': caja_elegida.total_ventas(),
+    })
+
+
+def usuarios(request):
+    return render(request, 'usuarios.html', {
+        'usuarios': [
+            {'cuenta': usuario, 'rol': Perfil.rol_de(usuario)}
+            for usuario in User.objects.order_by('-is_active', 'username')
+        ],
+    })
+
+
+def usuario_nuevo(request):
+    formulario_usuario = usuarioNuevoForm(request.POST or None)
+
+    if request.method == 'POST' and formulario_usuario.is_valid():
+        usuario_creado = formulario_usuario.save()
+        messages.success(request, f'Usuario "{usuario_creado}" creado.')
+        return redirect('usuarios')
+
+    return render(request, 'formulario.html', {
+        'formulario': formulario_usuario,
+        'titulo': 'Nuevo usuario',
+        'texto_boton': 'Crear usuario',
+        'url_cancelar': reverse('usuarios'),
+    })
+
+
+def usuario_editar(request, usuario_id):
+    usuario_elegido = get_object_or_404(User.objects.filter(is_superuser=False).exclude(id=request.user.id), id=usuario_id)
+    formulario_usuario = usuarioEditarForm(request.POST or None, instance=usuario_elegido)
+
+    if request.method == 'POST' and formulario_usuario.is_valid():
+        formulario_usuario.save()
+        messages.success(request, f'Usuario "{usuario_elegido}" guardado.')
+        return redirect('usuarios')
+
+    return render(request, 'formulario.html', {
+        'formulario': formulario_usuario,
+        'titulo': 'Editar usuario',
+        'texto_boton': 'Guardar cambios',
+        'url_cancelar': reverse('usuarios'),
+    })
+
+
+def usuario_clave(request, usuario_id):
+    usuario_elegido = get_object_or_404(User.objects.filter(Q(is_superuser=False) | Q(id=request.user.id)), id=usuario_id)
+    formulario_clave = claveForm(usuario_elegido, request.POST or None)
+
+    if request.method == 'POST' and formulario_clave.is_valid():
+        formulario_clave.save()
+        if usuario_elegido == request.user:
+            update_session_auth_hash(request, usuario_elegido)
+        messages.success(request, f'Contraseña de "{usuario_elegido}" cambiada.')
+        return redirect('usuarios')
+
+    return render(request, 'formulario.html', {
+        'formulario': formulario_clave,
+        'titulo': f'Cambiar la contraseña de {usuario_elegido}',
+        'texto_boton': 'Cambiar contraseña',
+        'url_cancelar': reverse('usuarios'),
     })
 
 

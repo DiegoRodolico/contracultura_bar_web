@@ -1,3 +1,4 @@
+import re
 import sqlite3
 from datetime import datetime, time, timedelta
 from decimal import Decimal
@@ -10,7 +11,7 @@ from django.contrib.messages import get_messages
 from django.contrib.auth.models import User
 from django.db.models import ProtectedError
 from django.test import TestCase, TransactionTestCase, override_settings
-from django.urls import reverse
+from django.urls import resolve, reverse
 from django.utils import timezone
 
 from .analytics import (
@@ -20,14 +21,17 @@ from .analytics import (
 from .backups import Backup, CarpetaDeBackups
 from .models import (
     Cajas, CajaCerrada, CajaYaAbierta, MovimientosCaja, Categorias, Configuracion, NadaParaComandar, Promocion, Clientes, DetallePedido, Mesas, MovimientosInventario, Pedidos, Productos, Reservas,
-    EstadoInvalido, MesaNoDisponible, MismoPedido, MontoInvalido, PagoNoDevolvible, PagosSuperanElTotal, PedidoCerrado, PedidoConPagos, UnidadesYaPagadas, ReservaNoActiva, StockInsuficiente,
+    Perfil, Rol, EstadoInvalido, MesaNoDisponible, MismoPedido, MontoInvalido, PagoNoDevolvible, PagosSuperanElTotal, PedidoCerrado, PedidoConPagos, UnidadesYaPagadas, ReservaNoActiva, StockInsuficiente,
 )
+from .roles import MENU, VISTAS_DEL_CAJERO, VISTAS_SEGUN_ROL
+from .urls import urlpatterns
 from .views import productos_con_stock_bajo
 
 
 class TestConUsuario(TestCase):
     def setUp(self):
         self.usuario = User.objects.create(username='mozo')
+        Perfil.asignar(self.usuario, Rol.ENCARGADO)
         self.client.force_login(self.usuario)
 
 
@@ -1731,6 +1735,143 @@ class AumentoDePreciosTests(BaseBarTest):
                 self.assertIsNone(self.vista_previa(porcentaje=porcentaje).context['aumento'])
 
 
+class RolesTests(BaseBarTest):
+    def setUp(self):
+        super().setUp()
+        self.agregar(2)
+        self.cliente = Clientes.objects.create(nombre='Ana')
+
+    def entrar_como(self, rol):
+        usuario, _ = User.objects.get_or_create(username=f'persona-{rol}')
+        Perfil.asignar(usuario, rol)
+        self.client.force_login(usuario)
+        return usuario
+
+    def direccion_de(self, ruta):
+        parametros = {nombre: 999999 for nombre in ruta.pattern.converters}
+        return reverse(ruta.name, kwargs=parametros)
+
+    @patch('bar_web.views.Backup.crear', return_value=Path('copia.sqlite3'))
+    def test_cada_direccion_de_la_app_respeta_el_rol(self, crear_backup):
+        rutas = [ruta for ruta in urlpatterns if ruta.name not in ('login', 'logout')]
+        for rol in Rol:
+            self.entrar_como(rol)
+            for ruta in rutas:
+                permitida = rol == Rol.ENCARGADO or ruta.name in VISTAS_SEGUN_ROL[rol]
+                for metodo in (self.client.get, self.client.post):
+                    with self.subTest(rol=rol, vista=ruta.name, metodo=metodo.__name__):
+                        self.assertEqual(metodo(self.direccion_de(ruta)).status_code != 403, permitida)
+
+    def test_los_permisos_nombran_vistas_que_existen(self):
+        nombres = {ruta.name for ruta in urlpatterns}
+        self.assertEqual(VISTAS_DEL_CAJERO - nombres, set())
+        self.assertEqual({vista for vista, _ in MENU} - nombres, set())
+
+    def test_nadie_ve_enlaces_ni_botones_que_no_puede_usar(self):
+        self.pedido.cobrar_monto(500, 'QR', self.usuario)
+        listo = Pedidos.objects.create(tipo='BARRA', estado='LISTO')
+        paginas = [reverse(nombre) for nombre in ('dashboard', 'pedido', 'cliente', 'mesas', 'reservas', 'iniciar_pedido')] + [
+            reverse('ticket_pedido', args=[self.pedido.id]), reverse('ticket_pedido', args=[listo.id]),
+            reverse('cliente_detalle', args=[self.cliente.id]), reverse('ticket_impreso', args=[self.pedido.id]),
+        ]
+        paginas_segun_rol = {Rol.MOZO: paginas, Rol.CAJERO: [*paginas, reverse('caja'), reverse('caja_detalle', args=[self.caja.id])]}
+        for rol, paginas_del_rol in paginas_segun_rol.items():
+            self.entrar_como(rol)
+            for pagina in paginas_del_rol:
+                contenido = self.client.get(pagina).content.decode()
+                for direccion in set(re.findall(r'(?:href|action)="(/[^"#?]*)', contenido)):
+                    if not direccion.startswith('/static/'):
+                        with self.subTest(rol=rol, pagina=pagina, direccion=direccion):
+                            self.assertIn(resolve(direccion).view_name, VISTAS_SEGUN_ROL[rol])
+
+    def test_el_mozo_cobra_y_divide_pero_no_cancela_ni_devuelve(self):
+        mozo = self.entrar_como(Rol.MOZO)
+        url_cobrar = reverse('cerrar_pedido', args=[self.pedido.id])
+        self.client.post(url_cobrar, {'medio_de_pago': 'QR', 'forma': 'PARTES', 'personas': 2})
+        self.assertEqual(self.pedido.pagado, 1000)
+        for url in (reverse('cancelar_pedido', args=[self.pedido.id]), reverse('devolver_pagos', args=[self.pedido.id]),
+                    reverse('devolver_un_pago', args=[self.pedido.pagos.get().id])):
+            self.assertContains(self.client.post(url), 'No podés entrar acá', status_code=403)
+        self.assertEqual(self.pedido.pagado, 1000)
+        self.client.post(url_cobrar, {'medio_de_pago': 'EFECTIVO'})
+        self.pedido.refresh_from_db()
+        self.assertEqual((self.pedido.estado, self.pedido.cerrado_por), ('ENTREGADO', mozo))
+
+    def test_lo_facturado_lo_ve_solo_el_encargado(self):
+        for rol, lo_ve in ((Rol.MOZO, False), (Rol.CAJERO, False), (Rol.ENCARGADO, True)):
+            self.entrar_como(rol)
+            self.assertEqual('Facturado hoy' in self.client.get('/').content.decode(), lo_ve)
+
+    def test_el_cajero_ve_solo_la_ultima_caja(self):
+        self.pedido.cobrar('EFECTIVO')
+        cajero = self.entrar_como(Rol.CAJERO)
+        self.client.post(reverse('caja_cerrar'), {'efectivo_contado': 3000})
+        url_vieja = reverse('caja_detalle', args=[self.caja.id])
+        self.assertEqual(self.client.get(url_vieja).status_code, 200)
+        self.caja.refresh_from_db()
+        self.assertEqual(self.caja.cerrada_por, cajero)
+        nueva = Cajas.abrir(0, cajero)
+        self.assertEqual(self.client.get(url_vieja).status_code, 403)
+        self.assertEqual(self.client.get(reverse('caja_detalle', args=[nueva.id])).status_code, 200)
+
+    def test_un_usuario_sin_perfil_es_mozo_y_el_superusuario_es_encargado(self):
+        self.assertEqual(Perfil.rol_de(User.objects.create(username='nuevo')), Rol.MOZO)
+        self.assertEqual(Perfil.rol_de(User.objects.create(username='jefe', is_superuser=True)), Rol.ENCARGADO)
+
+
+class ResponsablesTests(BaseBarTest):
+    def test_queda_quien_abrio_quien_saco_productos_y_quien_cancelo(self):
+        self.client.post(reverse('iniciar_pedido'), {'tipo': 'BARRA'})
+        self.pedido = Pedidos.objects.latest('id')
+        self.agregar(3)
+        detalle = self.pedido.detallepedido_set.get()
+        self.client.post(reverse('cambiar_unidades', args=[detalle.id]), {'accion': 'restar'})
+        self.client.post(reverse('cancelar_pedido', args=[self.pedido.id]))
+        self.pedido.refresh_from_db()
+        self.assertEqual((self.pedido.abierto_por, self.pedido.cerrado_por), (self.usuario, self.usuario))
+        movimientos = MovimientosInventario.objects.filter(pedido=self.pedido)
+        self.assertEqual({movimiento.usuario for movimiento in movimientos}, {self.usuario})
+        self.assertEqual(movimientos.count(), 3)
+        self.assertContains(self.client.get(reverse('ticket_pedido', args=[self.pedido.id])), 'Abierto por mozo')
+
+    def test_queda_quien_movio_stock(self):
+        self.client.post(reverse('reponer_stock', args=[self.ipa.id]), {'cantidad': 5})
+        self.client.post(reverse('ajustar_stock', args=[self.ipa.id]), {'tipo': 'PERDIDA', 'cantidad': 1, 'motivo': 'rota'})
+        self.assertEqual([m.usuario for m in MovimientosInventario.objects.all()], [self.usuario, self.usuario])
+        self.assertContains(self.client.get(reverse('historial_stock')), 'mozo')
+
+
+class UsuariosTests(TestConUsuario):
+    CLAVE = 'una-clave-larga-de-prueba'
+
+    def crear(self, rol='MOZO'):
+        self.client.post(reverse('usuario_nuevo'), {
+            'username': 'caro', 'first_name': 'Caro', 'rol': rol, 'password1': self.CLAVE, 'password2': self.CLAVE,
+        })
+        return User.objects.get(username='caro')
+
+    def test_crear_editar_y_sacar_el_acceso(self):
+        caro = self.crear('CAJERO')
+        self.assertEqual(Perfil.rol_de(caro), Rol.CAJERO)
+        self.assertTrue(self.client_class().login(username='caro', password=self.CLAVE))
+        self.assertContains(self.client.get(reverse('usuarios')), 'Cajero')
+        self.client.post(reverse('usuario_editar', args=[caro.id]), {'username': 'caro', 'first_name': 'Caro', 'rol': 'MOZO'})
+        self.assertEqual(Perfil.rol_de(caro), Rol.MOZO)
+        self.assertFalse(self.client_class().login(username='caro', password=self.CLAVE))
+
+    def test_cambiar_la_clave_de_otro_y_la_propia_sin_perder_la_sesion(self):
+        caro = self.crear()
+        for usuario in (caro, self.usuario):
+            nueva = {'new_password1': 'otra-clave-bien-larga', 'new_password2': 'otra-clave-bien-larga'}
+            self.assertRedirects(self.client.post(reverse('usuario_clave', args=[usuario.id]), nueva), reverse('usuarios'))
+        self.assertTrue(self.client_class().login(username='caro', password='otra-clave-bien-larga'))
+
+    def test_no_se_toca_al_superusuario_ni_el_rol_propio(self):
+        jefe = User.objects.create(username='jefe', is_superuser=True)
+        for nombre, usuario in (('usuario_editar', jefe), ('usuario_clave', jefe), ('usuario_editar', self.usuario)):
+            self.assertEqual(self.client.post(reverse(nombre, args=[usuario.id]), {}).status_code, 404)
+
+
 class SinInternetTests(BaseBarTest):
     ARCHIVOS = ['vendor/bootstrap.min.css', 'vendor/bootstrap.bundle.min.js', 'vendor/chart.umd.js', 'assets/logo.png']
 
@@ -1752,7 +1893,7 @@ class SinInternetTests(BaseBarTest):
 
 class BackupsTests(TransactionTestCase):
     def setUp(self):
-        self.client.force_login(User.objects.create(username='mozo'))
+        self.client.force_login(User.objects.create(username='mozo', is_superuser=True))
         carpeta_temporal = TemporaryDirectory()
         self.addCleanup(carpeta_temporal.cleanup)
         self.carpeta = Path(carpeta_temporal.name) / 'backups'

@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+
+{% block header %}Sin permiso{% endblock %}
+
+{% block content %}
+<div class="card card-body text-center py-5">
+    <h4>🔒 No podés entrar acá</h4>
+    <p class="text-muted">Tu usuario es de {{ rol|lower }} y esta parte es para otro rol. Si la necesitás, pedísela a quien está a cargo.</p>
+    <div><a href="{% url 'dashboard' %}" class="btn btn-primary">Volver al inicio</a></div>
+</div>
+{% endblock %}

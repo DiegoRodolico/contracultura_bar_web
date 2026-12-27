@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+
+{% block header %}Usuarios{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <h4 class="mb-0">👥 Usuarios</h4>
+    <a href="{% url 'usuario_nuevo' %}" class="btn btn-primary">+ Nuevo usuario</a>
+</div>
+
+<div class="card">
+    <div class="table-responsive">
+        <table class="table align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th>Usuario</th>
+                    <th>Rol</th>
+                    <th>Última entrada</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for fila in usuarios %}
+                <tr>
+                    <td>
+                        <span class="fw-semibold">{{ fila.cuenta.username }}</span>
+                        {% if fila.cuenta.first_name %}<span class="text-muted">· {{ fila.cuenta.first_name }}</span>{% endif %}
+                        {% if fila.cuenta == user %}<span class="badge bg-primary">Tu usuario</span>{% endif %}
+                        {% if not fila.cuenta.is_active %}<span class="badge bg-secondary">Sin acceso</span>{% endif %}
+                    </td>
+                    <td>{{ fila.rol.label }}</td>
+                    <td class="small text-muted">{{ fila.cuenta.last_login|date:"d/m/Y H:i"|default:"Nunca" }}</td>
+                    <td class="text-end">
+                        {% if not fila.cuenta.is_superuser and fila.cuenta != user %}
+                        <a href="{% url 'usuario_editar' fila.cuenta.id %}" class="btn btn-sm btn-outline-primary">Editar</a>
+                        {% endif %}
+                        {% if not fila.cuenta.is_superuser or fila.cuenta == user %}
+                        <a href="{% url 'usuario_clave' fila.cuenta.id %}" class="btn btn-sm btn-outline-secondary">Contraseña</a>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

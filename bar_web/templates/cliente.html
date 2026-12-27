@@ -30,6 +30,7 @@
                             <td>{{ c.telefono|default:"—" }}</td>
                             <td class="text-end">{{ c.puntos|default_if_none:"0" }}</td>
                             <td class="text-end">
+{% if puede.editar_cliente %}
                                 <a href="{% url 'editar_cliente' c.id %}" class="btn btn-sm btn-outline-secondary">
                                     Editar
                                 </a>
@@ -38,6 +39,7 @@
                                     {% csrf_token %}
                                     <button type="submit" class="btn btn-sm btn-outline-danger">Eliminar</button>
                                 </form>
+{% endif %}
                             </td>
                         </tr>
                         {% endfor %}

@@ -2,13 +2,74 @@ from datetime import datetime
 from decimal import Decimal
 
 from django import forms
+from django.contrib.auth.forms import SetPasswordForm, UserCreationForm
+from django.contrib.auth.models import User
 from django.db.models import Q, TextChoices
 from django.utils import timezone
 from .models import (
     Categorias, Clientes, DetallePedido, EstadoReserva, IconosCategoria, Pedidos, Mesas, Productos,
     Reservas, TipoMovimiento, MedioDePago, TipoMovimientoCaja, Configuracion, Promocion, TipoPromocion,
-    DiaDeLaSemana, EstadoMesa, ESTADOS_ABIERTOS,
+    DiaDeLaSemana, EstadoMesa, ESTADOS_ABIERTOS, Perfil, Rol,
 )
+
+
+AYUDA_DEL_ROL = (
+    'Mozo: pedidos, mesas, reservas y cobrar. '
+    'Cajero: también maneja la caja y cancela pedidos. '
+    'Encargado: puede hacer todo.'
+)
+
+
+class usuarioNuevoForm(UserCreationForm):
+    rol = forms.ChoiceField(choices=Rol.choices, help_text=AYUDA_DEL_ROL)
+
+    class Meta:
+        model = User
+        fields = ['username', 'first_name']
+        labels = {'username': 'Usuario para entrar', 'first_name': 'Nombre'}
+        help_texts = {'username': 'Sin espacios. Ej: caro'}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for campo in self.fields.values():
+            campo.widget.attrs['class'] = 'form-control'
+        self.fields['rol'].widget.attrs['class'] = 'form-select'
+
+    def save(self, commit=True):
+        usuario = super().save(commit)
+        Perfil.asignar(usuario, self.cleaned_data['rol'])
+        return usuario
+
+
+class usuarioEditarForm(forms.ModelForm):
+    rol = forms.ChoiceField(choices=Rol.choices, help_text=AYUDA_DEL_ROL, widget=forms.Select(attrs={'class': 'form-select'}))
+
+    class Meta:
+        model = User
+        fields = ['username', 'first_name', 'rol', 'is_active']
+        labels = {'username': 'Usuario para entrar', 'first_name': 'Nombre', 'is_active': 'Puede entrar a la app'}
+        help_texts = {'username': '', 'is_active': 'Destildalo si ya no trabaja acá: se conserva todo lo que hizo.'}
+        widgets = {
+            'username': forms.TextInput(attrs={'class': 'form-control'}),
+            'first_name': forms.TextInput(attrs={'class': 'form-control'}),
+            'is_active': forms.CheckboxInput(attrs={'class': 'form-check-input'}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['rol'].initial = Perfil.rol_de(self.instance)
+
+    def save(self, commit=True):
+        usuario = super().save(commit)
+        Perfil.asignar(usuario, self.cleaned_data['rol'])
+        return usuario
+
+
+class claveForm(SetPasswordForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for campo in self.fields.values():
+            campo.widget.attrs['class'] = 'form-control'
 
 
 class clienteForm(forms.ModelForm):

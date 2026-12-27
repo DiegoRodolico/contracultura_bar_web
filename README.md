@@ -12,6 +12,7 @@ Aplicación web hecha con Django para manejar un bar: pedidos, mesas, stock, cli
 | Promociones | `/promociones` | Happy hour a precio fijo y 2x1 del mismo producto, por categoría o producto, con días y horario propios (también pasada la medianoche). Se aplican solas según la hora en que se carga el producto (la madrugada cuenta para la noche en que arrancó la promo), y el descuento sale en el pedido y en el ticket |
 | Ticket y comanda | botones en cada pedido | Cuenta o ticket para imprimir (o ver y guardar como PDF) y comanda para la cocina con solo lo nuevo de cada vuelta y las observaciones |
 | Configuración | `/configuracion` | Datos del ticket (nombre, dirección, teléfono, pie), ancho del papel (58 u 80 mm) y si se imprime solo al cobrar y al mandar a la cocina |
+| Usuarios | `/usuarios` | Crear usuarios, elegirles el rol, cambiarles la contraseña o sacarles el acceso. Mozo: pedidos, mesas, reservas, clientes y cobrar. Cajero: además maneja la caja y cancela pedidos. Encargado: todo. Los permisos están en `bar_web/roles.py`; una pantalla nueva es solo para el encargado hasta que se agregue ahí |
 | Backups | `/backups` | Copia de la base que se hace sola el primer uso de cada día y al cerrar la caja. Se guardan las últimas 60 y también se puede hacer una a mano |
 | Mesas | `/mesas` | Plano visual de las mesas con su estado. Al tocar una ocupada se abre su pedido; una libre, un pedido nuevo en esa mesa; una reservada, las reservas |
 | Reservas | `/reservas` | Reservas por mesa y horario. La mesa se marca reservada 1 hora antes y la reserva vence si no llegan en 30 minutos |
@@ -95,7 +96,7 @@ python manage.py runserver
 
 La clave que imprime el comando `get_random_secret_key` va en `SECRET_KEY` dentro de `.env`. Ese archivo no se sube a git: guarda la clave secreta, `DEBUG` y `ALLOWED_HOSTS` (los dominios o IPs desde donde se entra, separados por coma). En un servidor real poné `DEBUG=False`.
 
-Después abrí http://127.0.0.1:8000/ en el navegador y entrá con el usuario que creaste. Todas las páginas piden usuario y contraseña. Para sumar usuarios, crealos desde `/admin` (sección Usuarios).
+Después abrí http://127.0.0.1:8000/ en el navegador y entrá con el usuario que creaste. Todas las páginas piden usuario y contraseña. Para sumar usuarios, crealos desde `/usuarios`.
 
 ### Actualizar una instalación que ya existe
 
@@ -156,7 +157,6 @@ python manage.py test bar_web
 ```
 
 ## 📋 Estado y pendientes
-- Todos los usuarios pueden hacer todo: todavía no hay roles (mozo, cajero, encargado).
 
 ---
 📄 Uso libre para aprendizaje y desarrollo personal.

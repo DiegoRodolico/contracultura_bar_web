@@ -8,7 +8,7 @@
 <div class="container-fluid">
 
     <div class="row g-3 mb-4">
-        <div class="col-md-3">
+        <div class="col-md">
             <div class="card shadow-sm h-100">
                 <div class="card-body">
                     <div class="text-muted small">Pedidos abiertos</div>
@@ -17,7 +17,8 @@
                 </div>
             </div>
         </div>
-        <div class="col-md-3">
+        {% if puede.analytics %}
+<div class="col-md">
             <div class="card shadow-sm h-100">
                 <div class="card-body">
                     <div class="text-muted small">Facturado hoy</div>
@@ -25,7 +26,8 @@
                 </div>
             </div>
         </div>
-        <div class="col-md-3">
+{% endif %}
+        <div class="col-md">
             <div class="card shadow-sm h-100">
                 <div class="card-body">
                     <div class="text-muted small">Mesas ocupadas / libres</div>
@@ -36,7 +38,8 @@
                 </div>
             </div>
         </div>
-        <div class="col-md-3">
+        {% if puede.reponer %}
+<div class="col-md">
             <div class="card shadow-sm h-100">
                 <div class="card-body">
                     <div class="text-muted small">Stock crítico</div>
@@ -45,6 +48,7 @@
                 </div>
             </div>
         </div>
+{% endif %}
     </div>
 
     <div class="row g-3 mb-4">
@@ -53,12 +57,14 @@
                 <a href="/iniciar_pedido" class="btn btn-primary">
                     + Nuevo pedido
                 </a>
+                {% if puede.producto %}
                 <a href="/producto" class="btn btn-outline-secondary">
                     Productos
                 </a>
                 <a href="{% url 'reponer' %}" class="btn btn-outline-secondary">
                     Reponer stock
                 </a>
+                {% endif %}
                 <a href="/cliente" class="btn btn-outline-secondary">
                     Clientes
                 </a>
@@ -73,7 +79,7 @@
     </div>
 
     <div class="row g-3">
-        <div class="col-md-7">
+        <div class="{% if puede.reponer %}col-md-7{% else %}col-12{% endif %}">
             <div class="card shadow-sm">
                 <div class="card-header bg-white">
                     <strong>Últimos pedidos</strong>
@@ -136,7 +142,8 @@
             </div>
         </div>
 
-        <div class="col-md-5">
+        {% if puede.reponer %}
+<div class="col-md-5">
             <div class="card shadow-sm">
                 <div class="card-header bg-white d-flex justify-content-between align-items-center">
                     <strong>Stock crítico</strong>
@@ -188,6 +195,7 @@
                 </div>
             </div>
         </div>
+{% endif %}
     </div>
 
 </div>

@@ -1,0 +1,74 @@
+from django.shortcuts import render
+
+from .models import Perfil, Rol
+
+
+VISTAS_DEL_MOZO = frozenset({
+    'login', 'logout', 'dashboard',
+    'cliente', 'cliente_detalle', 'agregar_cliente',
+    'mesas', 'mostrar_mesas',
+    'reservas', 'reserva_nueva', 'reserva_editar', 'reserva_llego', 'reserva_cancelar',
+    'pedido', 'iniciar_pedido', 'ticket_pedido', 'pedido_observaciones', 'cambiar_estado_pedido',
+    'editar_detalle', 'eliminar_detalle', 'cambiar_unidades', 'cambiar_de_mesa', 'juntar_pedidos',
+    'enviar_comanda', 'comanda_completa', 'ticket_impreso', 'cerrar_pedido',
+})
+
+VISTAS_DEL_CAJERO = VISTAS_DEL_MOZO | {
+    'caja', 'caja_abrir', 'caja_movimiento', 'caja_cerrar', 'caja_detalle', 'cancelar_pedido',
+}
+
+VISTAS_SEGUN_ROL = {
+    Rol.MOZO: VISTAS_DEL_MOZO,
+    Rol.CAJERO: VISTAS_DEL_CAJERO,
+}
+
+MENU = [
+    ('dashboard', 'Dashboard'),
+    ('producto', 'Productos'),
+    ('reponer', 'Reponer stock'),
+    ('historial_stock', 'Historial de stock'),
+    ('cliente', 'Clientes'),
+    ('mesas', 'Mesas'),
+    ('reservas', 'Reservas'),
+    ('pedido', 'Pedidos'),
+    ('caja', 'Caja'),
+    ('promociones', 'Promociones'),
+    ('analytics', 'Analytics'),
+    ('usuarios', 'Usuarios'),
+    ('configuracion', 'Configuración'),
+    ('backups', 'Backups'),
+]
+
+
+class Permisos:
+    def __init__(self, usuario):
+        self.rol = Perfil.rol_de(usuario)
+
+    def __getitem__(self, vista):
+        return self.rol == Rol.ENCARGADO or vista in VISTAS_SEGUN_ROL[self.rol]
+
+    @property
+    def menu(self):
+        return [(vista, etiqueta) for vista, etiqueta in MENU if self[vista]]
+
+
+class PermisosMiddleware:
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        return self.get_response(request)
+
+    def process_view(self, request, vista, argumentos, parametros):
+        if not request.user.is_authenticated or not getattr(vista, 'login_required', True):
+            return None
+        request.permisos = Permisos(request.user)
+        if request.permisos[request.resolver_match.view_name]:
+            return None
+        return render(request, 'sin_permiso.html', status=403)
+
+
+def permisos_en_plantillas(request):
+    if not hasattr(request, 'permisos'):
+        return {}
+    return {'puede': request.permisos, 'menu': request.permisos.menu, 'rol': request.permisos.rol.label}

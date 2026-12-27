@@ -94,19 +94,9 @@
     <div class="text-center py-3">
     <img src="{% static 'assets/logo.png' %}" alt="Contracultura Bar" class="logo-sidebar">    </div>
     <!-- <h4 class="text-center py-3">Contracultura Bar</h4> -->
-    <a href="{% url 'dashboard' %}">Dashboard</a>
-    <a href="{% url 'producto' %}">Productos</a>
-    <a href="{% url 'reponer' %}">Reponer stock</a>
-    <a href="{% url 'historial_stock' %}">Historial de stock</a>
-    <a href="{% url 'cliente' %}">Clientes</a>
-    <a href="{% url 'mesas' %}">Mesas</a>
-    <a href="{% url 'reservas' %}">Reservas</a>
-    <a href="{% url 'pedido' %}">Pedidos</a>
-    <a href="{% url 'caja' %}">Caja</a>
-    <a href="{% url 'promociones' %}">Promociones</a>
-    <a href="{% url 'analytics' %}">Analytics</a>
-    <a href="{% url 'configuracion' %}">Configuración</a>
-    <a href="{% url 'backups' %}">Backups</a>
+    {% for vista, etiqueta in menu %}
+    <a href="{% url vista %}">{{ etiqueta }}</a>
+    {% endfor %}
 </div>
 
 <!-- Main Content -->
@@ -116,7 +106,7 @@
     <div class="navbar-custom d-flex justify-content-between align-items-center">
         <h5 class="mb-0">{% block header %}Dashboard{% endblock %}</h5>
         <div class="d-flex align-items-center gap-3">
-            <span>👤 {{ user.get_full_name|default:user.username }}</span>
+            <span>👤 {{ user.get_full_name|default:user.username }} <span class="small text-muted">{{ rol }}</span></span>
             <form method="post" action="{% url 'logout' %}" class="m-0">
                 {% csrf_token %}
                 <button type="submit" class="btn btn-sm btn-outline-secondary">Salir</button>

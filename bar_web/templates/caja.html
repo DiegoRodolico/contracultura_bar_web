@@ -5,7 +5,9 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
     <h4 class="mb-0">💰 Caja</h4>
+{% if puede.cajas_historial %}
     <a href="{% url 'cajas_historial' %}" class="btn btn-outline-secondary">📜 Cajas anteriores</a>
+{% endif %}
 </div>
 
 {% if caja %}

@@ -106,6 +106,31 @@ class PromocionEnUso(ErrorDelBar):
         super().__init__(f'"{promocion}" está en un pedido sin cobrar: desactivala ahora y eliminala después de cobrarlo.')
 
 
+class Rol(models.TextChoices):
+    MOZO = 'MOZO', 'Mozo'
+    CAJERO = 'CAJERO', 'Cajero'
+    ENCARGADO = 'ENCARGADO', 'Encargado'
+
+
+class Perfil(models.Model):
+    usuario = models.OneToOneField(settings.AUTH_USER_MODEL, models.CASCADE)
+    rol = models.CharField(max_length=9, choices=Rol.choices, default=Rol.MOZO)
+
+    def __str__(self):
+        return f'{self.usuario} ({self.get_rol_display()})'
+
+    @classmethod
+    def rol_de(cls, usuario):
+        if usuario.is_superuser:
+            return Rol.ENCARGADO
+        perfil = cls.objects.filter(usuario_id=usuario.pk).first() or cls()
+        return Rol(perfil.rol)
+
+    @classmethod
+    def asignar(cls, usuario, rol):
+        cls.objects.update_or_create(usuario=usuario, defaults={'rol': rol})
+
+
 class AnchoDelPapel(models.IntegerChoices):
     ANGOSTO = 58, '58 mm'
     COMUN = 80, '80 mm'
@@ -157,6 +182,7 @@ class Cajas(models.Model):
     estado = models.CharField(max_length=7, choices=EstadoCaja.choices, default=EstadoCaja.ABIERTA)
     observaciones = models.TextField(blank=True, null=True)
     usuario = models.ForeignKey(settings.AUTH_USER_MODEL, models.SET_NULL, blank=True, null=True)
+    cerrada_por = models.ForeignKey(settings.AUTH_USER_MODEL, models.SET_NULL, blank=True, null=True, related_name='cajas_cerradas')
 
     class Meta:
         ordering = ['-fecha_apertura']
@@ -235,12 +261,13 @@ class Cajas(models.Model):
         return self.monto_final - self.efectivo_esperado
 
     @transaction.atomic
-    def cerrar(self, efectivo_contado, observaciones=''):
+    def cerrar(self, efectivo_contado, observaciones='', usuario=None):
         self.verificar_abierta()
         self.efectivo_esperado = self.calcular_efectivo_esperado()
         self.monto_final = efectivo_contado
         self.observaciones = observaciones.strip()
         self.fecha_cierre = timezone.now()
+        self.cerrada_por = usuario
         self.estado = EstadoCaja.CERRADA
         self.save()
 
@@ -437,6 +464,8 @@ class Pedidos(models.Model):
     observaciones = models.TextField(blank=True, null=True)
     fecha_creacion = models.DateTimeField(auto_now_add=True, blank=True, null=True)
     fecha_cierre = models.DateTimeField(blank=True, null=True)
+    abierto_por = models.ForeignKey(settings.AUTH_USER_MODEL, models.SET_NULL, blank=True, null=True, related_name='pedidos_abiertos')
+    cerrado_por = models.ForeignKey(settings.AUTH_USER_MODEL, models.SET_NULL, blank=True, null=True, related_name='pedidos_cerrados')
 
     def __str__(self):
         return f"Pedido #{self.id}"
@@ -461,9 +490,9 @@ class Pedidos(models.Model):
         self.save()
 
     @transaction.atomic
-    def agregar_producto(self, producto, cantidad, nota=''):
+    def agregar_producto(self, producto, cantidad, nota='', usuario=None):
         self.verificar_abierto()
-        producto.descontar_stock(cantidad, pedido=self)
+        producto.descontar_stock(cantidad, pedido=self, usuario=usuario)
 
         promocion = Promocion.vigente_para(producto)
         detalle = self.detallepedido_set.filter(
@@ -492,17 +521,18 @@ class Pedidos(models.Model):
         self.estado = estado_nuevo
         self.save()
 
-    def _finalizar(self, estado_final):
+    def _finalizar(self, estado_final, usuario):
         self.estado = estado_final
+        self.cerrado_por = usuario
         self.fecha_cierre = timezone.now()
         self.save()
         if self.mesa:
             self.mesa.liberar()
 
     @transaction.atomic
-    def entregar(self):
+    def entregar(self, usuario=None):
         self.verificar_abierto()
-        self._finalizar(EstadoPedido.ENTREGADO)
+        self._finalizar(EstadoPedido.ENTREGADO, usuario)
         if self.cliente:
             self.cliente.sumar_puntos_por_pedido()
 
@@ -578,7 +608,7 @@ class Pedidos(models.Model):
         caja = self._caja_para_cobrar()
         if self.falta_pagar or not self.pagos.exists():
             caja.cobrar_pedido(self, self.falta_pagar, medio_de_pago, usuario)
-        self.entregar()
+        self.entregar(usuario)
 
     @transaction.atomic
     def cobrar_monto(self, monto, medio_de_pago, usuario=None):
@@ -587,7 +617,7 @@ class Pedidos(models.Model):
             raise MontoInvalido()
         pago = caja.cobrar_pedido(self, monto, medio_de_pago, usuario)
         if not self.falta_pagar:
-            self.entregar()
+            self.entregar(usuario)
         return pago
 
     @transaction.atomic
@@ -643,7 +673,7 @@ class Pedidos(models.Model):
         self.save()
 
     @transaction.atomic
-    def juntar_con(self, pedido_destino):
+    def juntar_con(self, pedido_destino, usuario=None):
         if self == pedido_destino:
             raise MismoPedido(self)
         self.verificar_abierto()
@@ -661,18 +691,18 @@ class Pedidos(models.Model):
 
         self.total = 0
         self.observaciones = f'Se juntó con el pedido #{pedido_destino.id}.'
-        self._finalizar(EstadoPedido.CANCELADO)
+        self._finalizar(EstadoPedido.CANCELADO, usuario)
         if pedido_destino.mesa:
             pedido_destino.mesa.ocupar()
 
     @transaction.atomic
-    def cancelar(self):
+    def cancelar(self, usuario=None):
         self.verificar_abierto()
         if self.pagado:
             raise PedidoConPagos(self)
         for detalle in self.detallepedido_set.filter(producto__isnull=False).select_related('producto'):
-            detalle.producto.devolver_stock(detalle.cantidad, pedido=self)
-        self._finalizar(EstadoPedido.CANCELADO)
+            detalle.producto.devolver_stock(detalle.cantidad, pedido=self, usuario=usuario)
+        self._finalizar(EstadoPedido.CANCELADO, usuario)
 
 
 class Productos(models.Model):
@@ -690,7 +720,7 @@ class Productos(models.Model):
         return self.nombre
 
     @transaction.atomic
-    def _mover_stock(self, cantidad, tipo, pedido=None, motivo=''):
+    def _mover_stock(self, cantidad, tipo, pedido=None, motivo='', usuario=None):
         if cantidad == 0:
             return
         self.refresh_from_db(fields=['stock'])
@@ -704,6 +734,7 @@ class Productos(models.Model):
             costo_unitario=self.costo,
             pedido=pedido,
             motivo=motivo,
+            usuario=usuario,
         )
 
     def _verificar_disponible(self, cantidad):
@@ -713,25 +744,25 @@ class Productos(models.Model):
             raise StockInsuficiente(self, disponible)
 
     @transaction.atomic
-    def descontar_stock(self, cantidad, pedido=None):
+    def descontar_stock(self, cantidad, pedido=None, usuario=None):
         self._verificar_disponible(cantidad)
-        self._mover_stock(-cantidad, TipoMovimiento.VENTA, pedido=pedido)
+        self._mover_stock(-cantidad, TipoMovimiento.VENTA, pedido=pedido, usuario=usuario)
 
-    def devolver_stock(self, cantidad, pedido=None):
-        self._mover_stock(cantidad, TipoMovimiento.DEVOLUCION, pedido=pedido)
+    def devolver_stock(self, cantidad, pedido=None, usuario=None):
+        self._mover_stock(cantidad, TipoMovimiento.DEVOLUCION, pedido=pedido, usuario=usuario)
 
-    def reponer(self, cantidad, motivo=''):
-        self._mover_stock(cantidad, TipoMovimiento.REPOSICION, motivo=motivo)
+    def reponer(self, cantidad, motivo='', usuario=None):
+        self._mover_stock(cantidad, TipoMovimiento.REPOSICION, motivo=motivo, usuario=usuario)
 
     @transaction.atomic
-    def registrar_perdida(self, cantidad, motivo):
+    def registrar_perdida(self, cantidad, motivo, usuario=None):
         self._verificar_disponible(cantidad)
-        self._mover_stock(-cantidad, TipoMovimiento.PERDIDA, motivo=motivo)
+        self._mover_stock(-cantidad, TipoMovimiento.PERDIDA, motivo=motivo, usuario=usuario)
 
     @transaction.atomic
-    def ajustar_a_conteo(self, stock_contado, motivo):
+    def ajustar_a_conteo(self, stock_contado, motivo, usuario=None):
         self.refresh_from_db(fields=['stock'])
-        self._mover_stock(stock_contado - (self.stock or 0), TipoMovimiento.AJUSTE, motivo=motivo)
+        self._mover_stock(stock_contado - (self.stock or 0), TipoMovimiento.AJUSTE, motivo=motivo, usuario=usuario)
 
     def precio_con_aumento(self, porcentaje, redondeo):
         precio_nuevo = self.precio * (100 + porcentaje) / 100
@@ -874,8 +905,8 @@ class DetallePedido(models.Model):
         }
 
     @transaction.atomic
-    def editar(self, cantidad, nota):
-        self.cambiar_cantidad(cantidad)
+    def editar(self, cantidad, nota, usuario=None):
+        self.cambiar_cantidad(cantidad, usuario)
         self.nota = nota
         self.save()
 
@@ -901,12 +932,12 @@ class DetallePedido(models.Model):
         return self.importe_de(self.cantidad_pagada) - importe_ya_pagado
 
     @transaction.atomic
-    def restar_una(self):
+    def restar_una(self, usuario=None):
         self.refresh_from_db()
-        self.cambiar_cantidad(max(self.cantidad - 1, 1))
+        self.cambiar_cantidad(max(self.cantidad - 1, 1), usuario)
 
     @transaction.atomic
-    def cambiar_cantidad(self, cantidad_nueva):
+    def cambiar_cantidad(self, cantidad_nueva, usuario=None):
         self.refresh_from_db()
         self.pedido.verificar_abierto()
         if cantidad_nueva < self.cantidad_pagada:
@@ -914,7 +945,7 @@ class DetallePedido(models.Model):
         diferencia = cantidad_nueva - self.cantidad
 
         mover_stock = {True: self.producto.descontar_stock, False: self.producto.devolver_stock}[diferencia > 0]
-        mover_stock(abs(diferencia), pedido=self.pedido)
+        mover_stock(abs(diferencia), pedido=self.pedido, usuario=usuario)
 
         self.cantidad = cantidad_nueva
         self.cantidad_comandada = min(self.cantidad_comandada, cantidad_nueva)
@@ -923,13 +954,13 @@ class DetallePedido(models.Model):
         self.pedido.recalcular_total()
 
     @transaction.atomic
-    def quitar(self):
+    def quitar(self, usuario=None):
         self.refresh_from_db()
         self.pedido.verificar_abierto()
         if self.cantidad_pagada:
             raise UnidadesYaPagadas(self)
         if self.producto:
-            self.producto.devolver_stock(self.cantidad, pedido=self.pedido)
+            self.producto.devolver_stock(self.cantidad, pedido=self.pedido, usuario=usuario)
         self.delete()
         self.pedido.recalcular_total()
 
@@ -971,7 +1002,7 @@ class MovimientosInventario(models.Model):
     motivo = models.CharField(max_length=200, blank=True, null=True)
     costo_unitario = models.DecimalField(max_digits=10, decimal_places=2)
     fecha = models.DateTimeField(auto_now_add=True, blank=True, null=True)
-    usuario_id = models.IntegerField(blank=True, null=True)
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, models.SET_NULL, blank=True, null=True)
 
     class Meta:
         ordering = ['-fecha', '-id']

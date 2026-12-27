@@ -159,6 +159,12 @@
             {% endif %}
         {% endif %}
     </div>
+    {% if pedido.abierto_por or pedido.cerrado_por %}
+    <div class="card-body border-bottom py-2 small text-muted">
+        {% if pedido.abierto_por %}Abierto por {{ pedido.abierto_por.username }}{% endif %}
+        {% if pedido.cerrado_por %} · {{ pedido.get_estado_display|capfirst }} por {{ pedido.cerrado_por.username }}{% endif %}
+    </div>
+    {% endif %}
     {% if pedido.abierto %}
     <div class="card-body border-bottom py-2 d-flex align-items-center gap-2 flex-wrap">
         <span class="small text-muted">Estado:</span>
@@ -336,11 +342,12 @@
                 {{ pago.fecha_movimiento|date:"d/m H:i" }} · {{ pago.get_medio_de_pago_display }}
                 {% if pago.monto < 0 %}(devolución){% endif %}
                 {% if pago.devuelto %}<span class="badge bg-secondary">Devuelto</span>{% endif %}
-                <a class="small" href="{% url 'caja_detalle' pago.caja_id %}">{{ pago.caja }}</a>
+                {% if puede.cajas_historial %}<a class="small" href="{% url 'caja_detalle' pago.caja_id %}">{{ pago.caja }}</a>{% endif %}
+                {% if pago.usuario %}<span class="small text-muted">· {{ pago.usuario.username }}</span>{% endif %}
             </span>
             <div class="d-flex align-items-center gap-2">
                 <span class="fw-semibold {% if pago.monto < 0 %}text-danger{% endif %}">{% if pago.monto < 0 %}−{% endif %}${{ pago.monto_absoluto|floatformat:"2g" }}</span>
-                {% if pedido.abierto and pago.se_puede_devolver %}
+                {% if puede.devolver_un_pago and pedido.abierto and pago.se_puede_devolver %}
                 <form method="post" action="{% url 'devolver_un_pago' pago.id %}"
                       onsubmit="return confirm('¿Devolver este pago? La plata sale de la caja.');">
                     {% csrf_token %}
@@ -352,7 +359,7 @@
         {% endfor %}
         <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-2">
             <strong>Pagado: ${{ pedido.pagado|floatformat:"2g" }}{% if pedido.abierto %} — Falta: ${{ pedido.falta_pagar|floatformat:"2g" }}{% endif %}</strong>
-            {% if pedido.abierto and pedido.pagado %}
+            {% if puede.devolver_pagos and pedido.abierto and pedido.pagado %}
             <form method="post" action="{% url 'devolver_pagos' pedido.id %}"
                   onsubmit="return confirm('¿Devolver todos los pagos de este pedido? La plata sale de la caja.');">
                 {% csrf_token %}
@@ -420,7 +427,7 @@
         {% endif %}
         {% else %}
         <div class="alert alert-warning mb-0">
-            No hay una caja abierta: <a href="{% url 'caja' %}">abrí la caja</a> para poder cobrar.
+            {% if puede.caja %}No hay una caja abierta: <a href="{% url 'caja' %}">abrí la caja</a> para poder cobrar.{% else %}No hay una caja abierta: pedí que la abran para poder cobrar.{% endif %}
         </div>
         {% endif %}
     </div>
@@ -449,11 +456,13 @@
     </div>
 </div>
 
+{% if puede.cancelar_pedido %}
 <form method="post" action="{% url 'cancelar_pedido' pedido.id %}" class="d-inline"
       onsubmit="return confirm('¿Cancelar el pedido #{{ pedido.id }}? Esta acción no se puede deshacer.');">
     {% csrf_token %}
     <button type="submit" class="btn btn-danger">Cancelar Pedido</button>
 </form>
+{% endif %}
 {% endif %}
 <a href="{% url 'pedido' %}" class="btn btn-outline-secondary">Volver a Pedidos</a>
 
