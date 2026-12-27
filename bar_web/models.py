@@ -108,6 +108,7 @@ class PromocionEnUso(ErrorDelBar):
 
 class Rol(models.TextChoices):
     MOZO = 'MOZO', 'Mozo'
+    COCINA = 'COCINA', 'Cocina'
     CAJERO = 'CAJERO', 'Cajero'
     ENCARGADO = 'ENCARGADO', 'Encargado'
 
@@ -326,6 +327,7 @@ class EstadoPedido(models.TextChoices):
 
 
 ESTADOS_ABIERTOS = frozenset({EstadoPedido.PENDIENTE, EstadoPedido.PREPARANDO, EstadoPedido.LISTO})
+ESTADOS_EN_COCINA = frozenset({EstadoPedido.PENDIENTE, EstadoPedido.PREPARANDO})
 ESTADOS_CERRADOS = frozenset({EstadoPedido.ENTREGADO, EstadoPedido.CANCELADO})
 
 SIGUIENTE_ESTADO = {
@@ -464,6 +466,7 @@ class Pedidos(models.Model):
     observaciones = models.TextField(blank=True, null=True)
     fecha_creacion = models.DateTimeField(auto_now_add=True, blank=True, null=True)
     fecha_cierre = models.DateTimeField(blank=True, null=True)
+    entro_a_cocina = models.DateTimeField(blank=True, null=True)
     abierto_por = models.ForeignKey(settings.AUTH_USER_MODEL, models.SET_NULL, blank=True, null=True, related_name='pedidos_abiertos')
     cerrado_por = models.ForeignKey(settings.AUTH_USER_MODEL, models.SET_NULL, blank=True, null=True, related_name='pedidos_cerrados')
 
@@ -487,6 +490,34 @@ class Pedidos(models.Model):
         self.total = self.detallepedido_set.aggregate(suma=Sum('subtotal'))['suma'] or 0
         if self.falta_pagar < 0:
             raise PagosSuperanElTotal(self)
+        self._actualizar_segun_cocina()
+        self.save()
+
+    @classmethod
+    def en_cocina(cls):
+        return cls.objects.filter(estado__in=ESTADOS_EN_COCINA, entro_a_cocina__isnull=False).select_related(
+            'mesa', 'abierto_por',
+        ).order_by('entro_a_cocina', 'id')
+
+    @property
+    def detalles_para_preparar(self):
+        return self.detallepedido_set.filter(cantidad__gt=F('cantidad_lista')).select_related('producto').order_by('id')
+
+    def _actualizar_segun_cocina(self):
+        if self.detalles_para_preparar.exists():
+            self.entro_a_cocina = self.entro_a_cocina or timezone.now()
+            self.estado = {EstadoPedido.LISTO: EstadoPedido.PENDIENTE}.get(self.estado, self.estado)
+            return
+        self.entro_a_cocina = None
+        if self.detallepedido_set.exists():
+            self.estado = EstadoPedido.LISTO
+
+    @transaction.atomic
+    def marcar_preparado(self, cantidades_en_pantalla):
+        self.verificar_abierto()
+        for detalle in self.detalles_para_preparar.filter(id__in=cantidades_en_pantalla):
+            detalle.marcar_lista(cantidades_en_pantalla[detalle.id])
+        self._actualizar_segun_cocina()
         self.save()
 
     @transaction.atomic
@@ -518,7 +549,12 @@ class Pedidos(models.Model):
         self.verificar_abierto()
         if estado_nuevo not in ESTADOS_ABIERTOS:
             raise EstadoInvalido(estado_nuevo)
+        if estado_nuevo == EstadoPedido.LISTO:
+            self.detallepedido_set.update(cantidad_lista=F('cantidad'))
+        elif self.estado == EstadoPedido.LISTO:
+            self.detallepedido_set.update(cantidad_lista=0)
         self.estado = estado_nuevo
+        self._actualizar_segun_cocina()
         self.save()
 
     def _finalizar(self, estado_final, usuario):
@@ -873,6 +909,7 @@ class DetallePedido(models.Model):
     cantidad = models.IntegerField()
     cantidad_comandada = models.IntegerField(default=0)
     cantidad_pagada = models.IntegerField(default=0)
+    cantidad_lista = models.IntegerField(default=0)
     nota = models.TextField(blank=True, default='')
     nota_comandada = models.TextField(blank=True, default='')
     precio_unitario = models.DecimalField(max_digits=10, decimal_places=2)
@@ -908,6 +945,14 @@ class DetallePedido(models.Model):
     def editar(self, cantidad, nota, usuario=None):
         self.cambiar_cantidad(cantidad, usuario)
         self.nota = nota
+        self.save()
+
+    @property
+    def cantidad_para_preparar(self):
+        return self.cantidad - self.cantidad_lista
+
+    def marcar_lista(self, cantidad_en_pantalla):
+        self.cantidad_lista = max(self.cantidad_lista, min(cantidad_en_pantalla, self.cantidad))
         self.save()
 
     @property
@@ -949,6 +994,7 @@ class DetallePedido(models.Model):
 
         self.cantidad = cantidad_nueva
         self.cantidad_comandada = min(self.cantidad_comandada, cantidad_nueva)
+        self.cantidad_lista = min(self.cantidad_lista, cantidad_nueva)
         self.calcular_subtotal()
         self.save()
         self.pedido.recalcular_total()

@@ -1,0 +1,43 @@
+{% load l10n %}
+<div class="grilla-de-cocina">
+    {% for pedido in pedidos %}
+    {% with detalles=pedido.detalles_para_preparar %}
+    <div class="card pedido-de-cocina {{ pedido.estado }}">
+        <div class="card-header d-flex justify-content-between align-items-start gap-2">
+            <div>
+                <div class="fs-4 fw-bold">{% if pedido.mesa %}Mesa {{ pedido.mesa.numero }}{% else %}{{ pedido.get_tipo_display }}{% endif %}</div>
+                <div class="small text-muted">#{{ pedido.id }}{% if pedido.abierto_por %} · {{ pedido.abierto_por.username }}{% endif %}</div>
+            </div>
+            <div class="text-end">
+                <div class="fw-semibold">{{ pedido.entro_a_cocina|date:"H:i" }}</div>
+                <div class="small text-muted">hace {{ pedido.entro_a_cocina|timesince }}</div>
+            </div>
+        </div>
+        <div class="card-body pt-2">
+            {% for detalle in detalles %}
+            <div class="producto-de-cocina">
+                <strong>{{ detalle.cantidad_para_preparar }} ×</strong> {{ detalle.producto.nombre|default:"Producto borrado" }}
+                {% if detalle.nota %}<div class="text-danger fw-semibold fs-6">📝 {{ detalle.nota|linebreaksbr }}</div>{% endif %}
+            </div>
+            {% endfor %}
+            {% if pedido.observaciones %}
+            <div class="alert alert-warning mt-3 mb-0 py-2">{{ pedido.observaciones|linebreaksbr }}</div>
+            {% endif %}
+            <div class="d-flex gap-2 mt-3">
+                {% if pedido.siguiente_estado == 'PREPARANDO' %}
+                <button type="submit" class="btn btn-outline-primary flex-fill" name="estado" value="PREPARANDO"
+                        formaction="{% url 'cambiar_estado_pedido' pedido.id %}">▶ Preparar</button>
+                {% endif %}
+                <button type="submit" class="btn btn-success flex-fill" name="cantidades"
+                        value="{% for detalle in detalles %}{{ detalle.id|unlocalize }}:{{ detalle.cantidad|unlocalize }} {% endfor %}"
+                        formaction="{% url 'cocina_listo' pedido.id %}">✓ Listo</button>
+            </div>
+        </div>
+    </div>
+    {% endwith %}
+    {% empty %}
+    <div class="card" style="grid-column: 1 / -1;">
+        <div class="card-body text-center text-muted py-5">No hay nada para preparar.</div>
+    </div>
+    {% endfor %}
+</div>

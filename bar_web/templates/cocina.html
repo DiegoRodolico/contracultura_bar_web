@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+
+{% block title %}Cocina - Contracultura Bar{% endblock %}
+{% block header %}Cocina{% endblock %}
+
+{% block content %}
+<style>
+    .grilla-de-cocina {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+        gap: 16px;
+        align-items: start;
+    }
+
+    .pedido-de-cocina {
+        border: 3px solid #0d6efd;
+    }
+
+    .pedido-de-cocina.PREPARANDO {
+        border-color: #ffc107;
+    }
+
+    .producto-de-cocina {
+        font-size: 1.25rem;
+        line-height: 1.3;
+        padding: 8px 0;
+        border-bottom: 1px solid #dee2e6;
+    }
+
+    .pedido-de-cocina .btn {
+        min-height: 56px;
+        font-size: 1.1rem;
+    }
+</style>
+
+<div id="sinConexion" class="alert alert-danger d-none">
+    ⚠️ No se puede actualizar la pantalla. Fijate el wifi y que el programa esté abierto.
+</div>
+
+<form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{% url 'cocina' %}">
+    <div id="pedidosDeCocina">{% include "cocina_pedidos.html" %}</div>
+</form>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    const SEGUNDOS_ENTRE_ACTUALIZACIONES = 5;
+    const pedidosDeCocina = document.getElementById('pedidosDeCocina');
+    const sinConexion = document.getElementById('sinConexion');
+    let ultimoContenido = '';
+
+    async function actualizarPedidos() {
+        try {
+            const respuesta = await fetch("{% url 'cocina_pedidos' %}", {cache: 'no-store', signal: AbortSignal.timeout(8000)});
+            if (respuesta.redirected) return location.reload();
+            if (!respuesta.ok) throw new Error(respuesta.status);
+            const contenido = await respuesta.text();
+            if (contenido !== ultimoContenido) pedidosDeCocina.innerHTML = contenido;
+            ultimoContenido = contenido;
+            sinConexion.classList.add('d-none');
+        } catch {
+            sinConexion.classList.remove('d-none');
+        }
+        setTimeout(actualizarPedidos, SEGUNDOS_ENTRE_ACTUALIZACIONES * 1000);
+    }
+
+    setTimeout(actualizarPedidos, SEGUNDOS_ENTRE_ACTUALIZACIONES * 1000);
+</script>
+{% endblock %}

@@ -1,23 +1,28 @@
-from django.shortcuts import render
+from django.shortcuts import redirect, render
 
 from .models import Perfil, Rol
 
 
-VISTAS_DEL_MOZO = frozenset({
-    'login', 'logout', 'dashboard',
+VISTAS_DE_COCINA = frozenset({
+    'login', 'logout', 'cocina', 'cocina_pedidos', 'cocina_listo', 'cambiar_estado_pedido',
+})
+
+VISTAS_DEL_MOZO = VISTAS_DE_COCINA | {
+    'dashboard',
     'cliente', 'cliente_detalle', 'agregar_cliente',
     'mesas', 'mostrar_mesas',
     'reservas', 'reserva_nueva', 'reserva_editar', 'reserva_llego', 'reserva_cancelar',
-    'pedido', 'iniciar_pedido', 'ticket_pedido', 'pedido_observaciones', 'cambiar_estado_pedido',
+    'pedido', 'iniciar_pedido', 'ticket_pedido', 'pedido_observaciones',
     'editar_detalle', 'eliminar_detalle', 'cambiar_unidades', 'cambiar_de_mesa', 'juntar_pedidos',
     'enviar_comanda', 'comanda_completa', 'ticket_impreso', 'cerrar_pedido',
-})
+}
 
 VISTAS_DEL_CAJERO = VISTAS_DEL_MOZO | {
     'caja', 'caja_abrir', 'caja_movimiento', 'caja_cerrar', 'caja_detalle', 'cancelar_pedido',
 }
 
 VISTAS_SEGUN_ROL = {
+    Rol.COCINA: VISTAS_DE_COCINA,
     Rol.MOZO: VISTAS_DEL_MOZO,
     Rol.CAJERO: VISTAS_DEL_CAJERO,
 }
@@ -31,6 +36,7 @@ MENU = [
     ('mesas', 'Mesas'),
     ('reservas', 'Reservas'),
     ('pedido', 'Pedidos'),
+    ('cocina', 'Cocina'),
     ('caja', 'Caja'),
     ('promociones', 'Promociones'),
     ('analytics', 'Analytics'),
@@ -51,6 +57,10 @@ class Permisos:
     def menu(self):
         return [(vista, etiqueta) for vista, etiqueta in MENU if self[vista]]
 
+    @property
+    def pantalla_de_inicio(self):
+        return self.menu[0][0]
+
 
 class PermisosMiddleware:
     def __init__(self, get_response):
@@ -65,6 +75,8 @@ class PermisosMiddleware:
         request.permisos = Permisos(request.user)
         if request.permisos[request.resolver_match.view_name]:
             return None
+        if request.resolver_match.view_name == 'dashboard':
+            return redirect(request.permisos.pantalla_de_inicio)
         return render(request, 'sin_permiso.html', status=403)
 
 

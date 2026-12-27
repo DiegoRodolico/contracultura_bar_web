@@ -1,3 +1,5 @@
+import re
+
 from django.conf import settings
 from django.contrib.auth import update_session_auth_hash
 from django.contrib.auth.models import User
@@ -15,6 +17,7 @@ from collections import Counter
 from datetime import datetime, time, timedelta
 from django.core.paginator import Paginator
 from .models import (
+    EstadoPedido,
     Clientes, Productos, Mesas, Pedidos, Categorias, DetallePedido, MovimientosInventario, TipoMovimiento,
     Reservas, EstadoReserva, EstadoMesa, Cajas, CajaCerrada, EstadoCaja, TipoMovimientoCaja, Configuracion, Promocion,
     MovimientosCaja, Perfil, ErrorDelBar, PedidoCerrado, ESTADOS_ABIERTOS, ESTADOS_CERRADOS,
@@ -796,6 +799,32 @@ def cambiar_estado_pedido(request, pedido_id):
     except ErrorDelBar as error:
         messages.error(request, str(error))
     return volver_a_next(request, reverse('ticket_pedido', args=[pedido_actual.id]))
+
+
+def cocina(request):
+    return render(request, 'cocina.html', {'pedidos': Pedidos.en_cocina()})
+
+
+def cocina_pedidos(request):
+    return render(request, 'cocina_pedidos.html', {'pedidos': Pedidos.en_cocina()})
+
+
+@require_POST
+def cocina_listo(request, pedido_id):
+    pedido_actual = get_object_or_404(Pedidos, id=pedido_id)
+    cantidades_en_pantalla = {
+        int(detalle_id): int(cantidad)
+        for detalle_id, cantidad in re.findall(r'(\d+):(\d+)', request.POST.get('cantidades', ''))
+    }
+    try:
+        pedido_actual.marcar_preparado(cantidades_en_pantalla)
+        if pedido_actual.estado == EstadoPedido.LISTO:
+            messages.success(request, f'Pedido #{pedido_actual.id} listo.')
+        else:
+            messages.warning(request, f'El pedido #{pedido_actual.id} todavía tiene productos para preparar.')
+    except ErrorDelBar as error:
+        messages.error(request, str(error))
+    return redirect('cocina')
 
 
 COBRAR_SEGUN_FORMA = {

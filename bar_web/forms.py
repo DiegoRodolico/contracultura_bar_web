@@ -15,7 +15,8 @@ from .models import (
 
 AYUDA_DEL_ROL = (
     'Mozo: pedidos, mesas, reservas y cobrar. '
-    'Cajero: también maneja la caja y cancela pedidos. '
+    'Cocina: solo la pantalla de cocina. '
+    'Cajero: lo del mozo, y también maneja la caja y cancela pedidos. '
     'Encargado: puede hacer todo.'
 )
 

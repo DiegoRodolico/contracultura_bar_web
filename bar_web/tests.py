@@ -1756,7 +1756,7 @@ class RolesTests(BaseBarTest):
 
     @patch('bar_web.views.Backup.crear', return_value=Path('copia.sqlite3'))
     def test_cada_direccion_de_la_app_respeta_el_rol(self, crear_backup):
-        rutas = [ruta for ruta in urlpatterns if ruta.name not in ('login', 'logout')]
+        rutas = [ruta for ruta in urlpatterns if ruta.name not in ('login', 'logout', 'dashboard')]
         for rol in Rol:
             self.entrar_como(rol)
             for ruta in rutas:
@@ -1777,7 +1777,7 @@ class RolesTests(BaseBarTest):
             reverse('ticket_pedido', args=[self.pedido.id]), reverse('ticket_pedido', args=[listo.id]),
             reverse('cliente_detalle', args=[self.cliente.id]), reverse('ticket_impreso', args=[self.pedido.id]),
         ]
-        paginas_segun_rol = {Rol.MOZO: paginas, Rol.CAJERO: [*paginas, reverse('caja'), reverse('caja_detalle', args=[self.caja.id])]}
+        paginas_segun_rol = {Rol.COCINA: [reverse('cocina')], Rol.MOZO: [*paginas, reverse('cocina')], Rol.CAJERO: [*paginas, reverse('caja'), reverse('caja_detalle', args=[self.caja.id])]}
         for rol, paginas_del_rol in paginas_segun_rol.items():
             self.entrar_como(rol)
             for pagina in paginas_del_rol:
@@ -1799,6 +1799,31 @@ class RolesTests(BaseBarTest):
         self.client.post(url_cobrar, {'medio_de_pago': 'EFECTIVO'})
         self.pedido.refresh_from_db()
         self.assertEqual((self.pedido.estado, self.pedido.cerrado_por), ('ENTREGADO', mozo))
+
+    def test_cada_rol_entra_a_su_pantalla_de_inicio(self):
+        persona = User.objects.create_user('persona', password='clave-de-prueba')
+        for rol in Rol:
+            Perfil.asignar(persona, rol)
+            self.client.logout()
+            respuesta = self.client.post(
+                reverse('login'), {'username': 'persona', 'password': 'clave-de-prueba'}, follow=True,
+            )
+            esperada = {Rol.COCINA: 'cocina'}.get(rol, 'dashboard')
+            self.assertEqual((respuesta.status_code, respuesta.resolver_match.view_name), (200, esperada))
+
+    def test_la_cocina_prepara_pero_no_ve_nada_mas(self):
+        self.entrar_como(Rol.COCINA)
+        respuesta = self.client.get(reverse('cocina'))
+        self.assertEqual(respuesta.context['menu'], [('cocina', 'Cocina')])
+        self.assertNotContains(respuesta, '$')
+        self.client.post(
+            reverse('cambiar_estado_pedido', args=[self.pedido.id]), {'estado': 'PREPARANDO', 'next': reverse('cocina')},
+        )
+        detalle = self.pedido.detallepedido_set.get()
+        self.client.post(reverse('cocina_listo', args=[self.pedido.id]), {'cantidades': f'{detalle.id}:{detalle.cantidad}'})
+        self.pedido.refresh_from_db()
+        self.assertEqual(self.pedido.estado, 'LISTO')
+        self.assertEqual(self.client.get(reverse('ticket_pedido', args=[self.pedido.id])).status_code, 403)
 
     def test_lo_facturado_lo_ve_solo_el_encargado(self):
         for rol, lo_ve in ((Rol.MOZO, False), (Rol.CAJERO, False), (Rol.ENCARGADO, True)):
@@ -1989,3 +2014,102 @@ class AbrirElBarTests(TestConUsuario):
 
     def test_reconoce_una_base_actualizada(self):
         self.assertFalse(abrir_bar.faltan_migraciones())
+
+
+class CocinaTests(BaseBarTest):
+    def setUp(self):
+        super().setUp()
+        self.papas = Productos.objects.create(nombre='Papas', categoria=self.categoria, precio=500, costo=100, stock=20)
+
+    def pantalla(self):
+        return self.client.get(reverse('cocina_pedidos'))
+
+    def tocar_listo(self, cantidades):
+        return self.client.post(reverse('cocina_listo', args=[self.pedido.id]), {'cantidades': cantidades})
+
+    def cantidades_en_pantalla(self):
+        return re.search(r'name="cantidades"\s+value="([^"]*)"', self.pantalla().content.decode())[1]
+
+    def estado(self):
+        self.pedido.refresh_from_db()
+        return self.pedido.estado
+
+    def test_muestra_productos_notas_y_observaciones(self):
+        self.pedido.agregar_producto(self.papas, 2, 'sin sal')
+        self.pedido.actualizar_observaciones('Traer todo junto')
+        for vista in ('cocina', 'cocina_pedidos'):
+            respuesta = self.client.get(reverse(vista))
+            for texto in ('Mesa 1', '2 ×', 'Papas', '2 sin sal', 'Traer todo junto'):
+                self.assertContains(respuesta, texto)
+
+    def test_un_pedido_sin_productos_no_aparece(self):
+        self.assertContains(self.pantalla(), 'No hay nada para preparar')
+
+    def test_primero_el_que_mas_espera(self):
+        self.agregar(1)
+        otro = Pedidos.objects.create(tipo='BARRA')
+        otro.agregar_producto(self.papas, 1)
+        Pedidos.objects.filter(id=otro.id).update(entro_a_cocina=timezone.now() - timedelta(hours=1))
+        self.assertEqual(list(Pedidos.en_cocina()), [otro, self.pedido])
+
+    def test_preparar_y_listo(self):
+        self.agregar(2)
+        respuesta = self.client.post(
+            reverse('cambiar_estado_pedido', args=[self.pedido.id]), {'estado': 'PREPARANDO', 'next': reverse('cocina')},
+        )
+        self.assertRedirects(respuesta, reverse('cocina'))
+        self.assertEqual(self.estado(), 'PREPARANDO')
+        self.assertRedirects(self.tocar_listo(self.cantidades_en_pantalla()), reverse('cocina'))
+        self.assertEqual(self.estado(), 'LISTO')
+        self.assertContains(self.pantalla(), 'No hay nada para preparar')
+
+    def test_lo_que_se_agrega_a_un_pedido_listo_vuelve_a_cocina(self):
+        self.agregar(2)
+        self.pedido.cambiar_estado('LISTO')
+        self.agregar(1)
+        self.agregar(1, self.papas)
+        self.assertEqual(self.estado(), 'PENDIENTE')
+        self.assertEqual(
+            [(detalle.producto.nombre, detalle.cantidad_para_preparar) for detalle in self.pedido.detalles_para_preparar],
+            [('IPA', 1), ('Papas', 1)],
+        )
+
+    def test_listo_no_marca_lo_que_no_estaba_en_pantalla(self):
+        self.agregar(2)
+        en_pantalla = self.cantidades_en_pantalla()
+        self.agregar(1)
+        self.agregar(1, self.papas)
+        for _ in range(2):
+            self.tocar_listo(en_pantalla)
+            self.assertEqual(self.estado(), 'PENDIENTE')
+            self.assertEqual([detalle.cantidad_para_preparar for detalle in self.pedido.detalles_para_preparar], [1, 1])
+
+    def test_quitar_lo_que_faltaba_deja_el_pedido_listo(self):
+        self.agregar(2)
+        self.pedido.cambiar_estado('LISTO')
+        self.agregar(1, self.papas)
+        self.pedido.detallepedido_set.get(producto=self.papas).quitar()
+        self.assertEqual(self.estado(), 'LISTO')
+
+    def test_volver_atras_un_pedido_listo_lo_manda_entero_a_cocina(self):
+        self.agregar(2)
+        self.pedido.cambiar_estado('LISTO')
+        self.pedido.cambiar_estado('PREPARANDO')
+        self.assertEqual(self.estado(), 'PREPARANDO')
+        self.assertEqual(self.pedido.detalles_para_preparar.get().cantidad_para_preparar, 2)
+
+    def test_un_pedido_cerrado_no_se_puede_marcar(self):
+        self.agregar(1)
+        en_pantalla = self.cantidades_en_pantalla()
+        self.pedido.cancelar()
+        self.tocar_listo(en_pantalla)
+        self.assertEqual(self.estado(), 'CANCELADO')
+        self.assertContains(self.pantalla(), 'No hay nada para preparar')
+
+    def test_juntar_conserva_lo_que_ya_salio(self):
+        self.agregar(2)
+        self.pedido.cambiar_estado('LISTO')
+        otro = Pedidos.objects.create(tipo='BARRA')
+        otro.agregar_producto(self.papas, 1)
+        self.pedido.juntar_con(otro)
+        self.assertEqual([detalle.producto for detalle in otro.detalles_para_preparar], [self.papas])
