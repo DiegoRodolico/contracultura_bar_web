@@ -332,7 +332,7 @@ class EstadoPedido(models.TextChoices):
 
 
 ESTADOS_ABIERTOS = frozenset({EstadoPedido.PENDIENTE, EstadoPedido.PREPARANDO, EstadoPedido.LISTO})
-ESTADOS_EN_COCINA = frozenset({EstadoPedido.PENDIENTE, EstadoPedido.PREPARANDO, EstadoPedido.ENTREGADO})
+ESTADOS_EN_COCINA = frozenset({EstadoPedido.PENDIENTE, EstadoPedido.PREPARANDO})
 ESTADOS_CERRADOS = frozenset({EstadoPedido.ENTREGADO, EstadoPedido.CANCELADO})
 
 SIGUIENTE_ESTADO = {
@@ -520,14 +520,12 @@ class Pedidos(models.Model):
             self.estado = {EstadoPedido.LISTO: EstadoPedido.PENDIENTE}.get(self.estado, self.estado)
             return
         self.entro_a_cocina = None
-        if self.abierto and self.detallepedido_set.exists():
+        if self.detallepedido_set.exists():
             self.estado = EstadoPedido.LISTO
 
     @transaction.atomic
     def marcar_preparado(self, cantidades_en_pantalla):
-        self.refresh_from_db()
-        if self.estado == EstadoPedido.CANCELADO:
-            raise PedidoCerrado(self)
+        self.verificar_abierto()
         for detalle in self.detalles_para_preparar.filter(id__in=cantidades_en_pantalla):
             detalle.marcar_lista(cantidades_en_pantalla[detalle.id])
         self._actualizar_segun_cocina()

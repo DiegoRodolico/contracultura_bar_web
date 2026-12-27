@@ -2106,18 +2106,18 @@ class CocinaTests(BaseBarTest):
         self.assertEqual(self.estado(), 'CANCELADO')
         self.assertContains(self.pantalla(), 'No hay nada para preparar')
 
-    def test_un_pedido_cobrado_sigue_en_cocina_hasta_tocar_listo(self):
+    def test_un_pedido_cobrado_sale_de_la_cocina(self):
         self.agregar(2)
+        en_pantalla = self.cantidades_en_pantalla()
         self.cobrar()
+        self.assertContains(self.pantalla(), 'No hay nada para preparar')
+        self.tocar_listo(en_pantalla)
         self.assertEqual(self.estado(), 'ENTREGADO')
+
+    def test_un_pago_parcial_no_lo_saca_de_la_cocina(self):
+        self.agregar(2)
+        self.pedido.cobrar_monto(500, 'EFECTIVO', self.usuario)
         self.assertContains(self.pantalla(), '2 ×')
-        self.assertNotContains(self.pantalla(), 'Preparar</button>')
-        respuesta = self.client.post(
-            reverse('cocina_listo', args=[self.pedido.id]), {'cantidades': self.cantidades_en_pantalla()}, follow=True,
-        )
-        self.assertContains(respuesta, 'listo.')
-        self.assertContains(respuesta, 'No hay nada para preparar')
-        self.assertEqual(self.estado(), 'ENTREGADO')
 
     def test_un_pedido_listo_no_vuelve_a_cocina_al_cobrarlo(self):
         self.agregar(2)
