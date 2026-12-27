@@ -54,6 +54,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.LoginRequiredMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'bar_web.backups.BackupDiarioMiddleware',
+    'bar_web.celular.CelularMiddleware',
     'bar_web.roles.PermisosMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
@@ -71,6 +72,7 @@ TEMPLATES = [
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
                 'bar_web.roles.permisos_en_plantillas',
+                'bar_web.celular.celular_en_plantillas',
             ],
         },
     },

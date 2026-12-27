@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+
+{% block title %}Clientes - Contracultura Bar{% endblock %}
+
+{% block header %}Clientes{% endblock %}
+
+{% block accion_superior %}<a href="{% url 'agregar_cliente' %}" class="btn btn-sm btn-primary">+ Nuevo</a>{% endblock %}
+
+{% block content %}
+{% for persona in cliente %}
+<div class="tarjeta-de-pedido">
+    <a href="{% url 'cliente_detalle' persona.id %}" class="tarjeta-principal">
+        <strong>{{ persona.nombre }}</strong>
+        <small>{{ persona.telefono|default:"Sin teléfono" }}</small>
+    </a>
+    <span class="tarjeta-lateral">
+        <b>⭐ {{ persona.puntos|default_if_none:0 }}</b>
+        {% if puede.editar_cliente %}<a href="{% url 'editar_cliente' persona.id %}" class="small">Editar</a>{% endif %}
+    </span>
+</div>
+{% empty %}
+<div class="vacio">No hay clientes cargados.</div>
+{% endfor %}
+{% endblock %}

@@ -20,13 +20,14 @@ from django.core.paginator import Paginator
 from .models import (
     Clientes, Productos, Mesas, Pedidos, Categorias, DetallePedido, MovimientosInventario, TipoMovimiento,
     Reservas, EstadoReserva, EstadoMesa, Cajas, CajaCerrada, EstadoCaja, TipoMovimientoCaja, Configuracion, Promocion,
-    MovimientosCaja, Perfil, ErrorDelBar, PedidoCerrado, NivelDeStock, ESTADOS_ABIERTOS, ESTADOS_CERRADOS,
+    MovimientosCaja, Perfil, ErrorDelBar, PedidoCerrado, NivelDeStock, TipoPedido, ESTADOS_ABIERTOS, ESTADOS_CERRADOS,
 )
 from .forms import (
     clienteForm, pedidoForm, iniciarPedidoForm, editarDetalleForm, reponerStockForm,
     productoForm, categoriaForm, ajusteStockForm, filtroHistorialForm, reservaForm, observacionesPedidoForm,
     claveForm, usuarioEditarForm, usuarioNuevoForm, FormaDeCobro, aumentoDePreciosForm, cambioDeMesaForm, juntarPedidosForm, aperturaCajaForm, cobroForm, movimientoCajaForm, cierreCajaForm, configuracionForm, promocionForm,
 )
+from .celular import plantillas
 from .backups import Backup
 from .precios import AumentoDePrecios
 from .analytics import (
@@ -297,7 +298,7 @@ def reservas(request):
         .select_related('mesa')
     )
 
-    return render(request, 'reservas.html', {
+    return render(request, plantillas(request, 'reservas.html'), {
         'reservas_activas': reservas_activas,
         'reservas_cerradas_hoy': reservas_cerradas_hoy,
     })
@@ -364,7 +365,7 @@ def reserva_cancelar(request, reserva_id):
 
 def cliente(request):
     cliente = Clientes.objects.order_by('-puntos', 'nombre')
-    return render(request, 'cliente.html', {'cliente': cliente})
+    return render(request, plantillas(request, 'cliente.html'), {'cliente': cliente})
 
 
 def cliente_detalle(request, cliente_id):
@@ -431,7 +432,7 @@ def eliminar_cliente(request, cliente_id):
 
 def mesas(request):
     mesas, mesas_libres, mesas_ocupadas, mesas_reservadas = _mesas_para_grid()
-    return render(request, 'mesas.html', {
+    return render(request, plantillas(request, 'mesas.html'), {
         'mesas': mesas,
         'mesas_libres': mesas_libres,
         'mesas_ocupadas': mesas_ocupadas,
@@ -474,7 +475,7 @@ def pedido(request):
         pedidos.select_related('mesa', 'cliente').order_by('-fecha_creacion'), pedidos_por_pagina,
     ).get_page(request.GET.get('page'))
 
-    return render(request, 'pedido.html', {
+    return render(request, plantillas(request, 'pedido.html'), {
         'pedidos': pagina.object_list,
         'pagina': pagina,
         'vista': vista,
@@ -485,8 +486,8 @@ def pedido(request):
     })
 
 
-def url_de_la_mesa(mesa, pedido_id):
-    url_del_pedido = reverse('ticket_pedido', args=[pedido_id]) if pedido_id else reverse('pedido')
+def url_de_la_mesa(mesa, pedido_abierto):
+    url_del_pedido = reverse('ticket_pedido', args=[pedido_abierto.id]) if pedido_abierto else reverse('pedido')
     return {
         EstadoMesa.LIBRE: f"{reverse('iniciar_pedido')}?mesa={mesa.id}",
         EstadoMesa.OCUPADA: url_del_pedido,
@@ -505,9 +506,10 @@ def _mesas_para_grid():
     for reserva in reservas_de_las_proximas_horas:
         proxima_reserva.setdefault(reserva.mesa_id, reserva)
 
-    pedido_abierto_de_cada_mesa = dict(
-        Pedidos.objects.filter(estado__in=ESTADOS_ABIERTOS, mesa__isnull=False).order_by('id').values_list('mesa_id', 'id')
-    )
+    pedido_abierto_de_cada_mesa = {
+        pedido_abierto.mesa_id: pedido_abierto
+        for pedido_abierto in Pedidos.objects.filter(estado__in=ESTADOS_ABIERTOS, mesa__isnull=False).order_by('id')
+    }
 
     cantidad_por_estado = Counter(mesa.estado for mesa in mesas_qs)
 
@@ -520,6 +522,7 @@ def _mesas_para_grid():
             'ubicacion': mesa.get_ubicacion_display(),
             'capacidad': mesa.capacidad,
             'reserva': proxima_reserva.get(mesa.id),
+            'pedido': pedido_abierto_de_cada_mesa.get(mesa.id),
             'url': url_de_la_mesa(mesa, pedido_abierto_de_cada_mesa.get(mesa.id)),
         }
         for mesa in mesas_qs
@@ -535,6 +538,7 @@ def _mesas_para_grid():
 
 def iniciar_pedido(request):
     formulario_inicial = iniciarPedidoForm(request.POST or None, initial={
+        'tipo': request.GET.get('tipo', TipoPedido.MESA),
         'mesa': request.GET.get('mesa'),
         'observaciones': request.GET.get('observaciones'),
     })
@@ -547,7 +551,10 @@ def iniciar_pedido(request):
 
     mesas, mesas_libres, mesas_ocupadas, mesas_reservadas = _mesas_para_grid()
 
-    return render(request, 'iniciar_pedido.html', {
+    mesa_elegida = str(formulario_inicial['mesa'].value())
+
+    return render(request, plantillas(request, 'iniciar_pedido.html'), {
+        'mesa_elegida': next((mesa for mesa in mesas if str(mesa['id']) == mesa_elegida), None),
         'formulario_inicial': formulario_inicial,
         'mesas': mesas,
         'mesas_libres': mesas_libres,
@@ -564,12 +571,16 @@ COLOR_DEL_STOCK = {
 }
 
 
-def productos_para_cargar():
+def productos_para_cargar(detalles):
     promociones_vigentes = Promocion.vigentes()
+    cantidad_en_el_pedido = Counter()
+    for detalle in detalles:
+        cantidad_en_el_pedido[detalle.producto_id] += detalle.cantidad
     return [
         {
             'producto': producto,
             'agotado': (producto.stock or 0) <= 0,
+            'en_el_pedido': cantidad_en_el_pedido[producto.id],
             'color_del_stock': COLOR_DEL_STOCK[producto.nivel],
             'promocion': next((promocion for promocion in promociones_vigentes if promocion.incluye(producto)), None),
         }
@@ -594,11 +605,13 @@ def ticket_pedido(request, pedido_id):
         except ErrorDelBar as error:
             mensaje_error = str(error)
 
-    return render(request, 'ticket_pedido.html', {
+    detalles = pedido_actual.detallepedido_set.select_related('producto')
+
+    return render(request, plantillas(request, 'ticket_pedido.html'), {
         'pedido': pedido_actual,
-        'detalles': pedido_actual.detallepedido_set.select_related('producto'),
+        'detalles': detalles,
         'formulario_pedido': formulario_pedido,
-        'productos_para_cargar': productos_para_cargar() if pedido_actual.abierto else [],
+        'productos_para_cargar': productos_para_cargar(detalles) if pedido_actual.abierto else [],
         'categorias': Categorias.objects.filter(productos__activo=True).distinct().order_by('nombre'),
         'formulario_observaciones': observacionesPedidoForm(instance=pedido_actual),
         'formulario_cobro': cobroForm(pedido=pedido_actual, initial={
@@ -784,7 +797,7 @@ def cerrar_pedido(request, pedido_id):
     except ErrorDelBar as error:
         messages.warning(request, str(error))
         return redirect('ticket_pedido', pedido_id=pedido_actual.id)
-    if Configuracion.actual().imprimir_ticket_al_cobrar:
+    if Configuracion.actual().imprimir_ticket_al_cobrar and not request.es_celular:
         return redirect(reverse('ticket_impreso', args=[pedido_actual.id]) + '?imprimir=1')
     return redirect('pedido')
 

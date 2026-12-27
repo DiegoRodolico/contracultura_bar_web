@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+
+{% block title %}Mesas - Contracultura Bar{% endblock %}
+
+{% block header %}Mesas{% endblock %}
+
+{% block content %}
+<div data-actualizar>
+    <p class="resumen">
+        <span class="punto punto-libre"></span>{{ mesas_libres }} libre{{ mesas_libres|pluralize }}
+        <span class="punto punto-ocupada"></span>{{ mesas_ocupadas }} ocupada{{ mesas_ocupadas|pluralize }}
+        {% if mesas_reservadas %}<span class="punto punto-reservada"></span>{{ mesas_reservadas }} reservada{{ mesas_reservadas|pluralize }}{% endif %}
+    </p>
+
+    <div class="grilla-de-mesas">
+        {% for mesa in mesas %}
+        <a href="{{ mesa.url }}" class="mesa mesa-{{ mesa.estado|lower }}{% if mesa.pedido.estado == 'LISTO' and mesa.estado == 'OCUPADA' %} mesa-lista{% endif %}">
+            <strong>{{ mesa.numero }}</strong>
+            {% if mesa.estado == 'OCUPADA' %}
+            <span>{% if mesa.pedido.estado == 'LISTO' %}✓ Listo{% elif mesa.pedido %}${{ mesa.pedido.total|default_if_none:0|floatformat:"0g" }}{% else %}Ocupada{% endif %}</span>
+            {% elif mesa.reserva %}
+            <span>{{ mesa.reserva.fecha_hora|time:"H:i" }} {{ mesa.reserva.nombre|truncatechars:9 }}</span>
+            {% else %}
+            <span>{{ mesa.ubicacion }}</span>
+            {% endif %}
+        </a>
+        {% empty %}
+        <p class="vacio">Todavía no hay mesas cargadas.</p>
+        {% endfor %}
+    </div>
+
+    <h2 class="titulo-de-seccion">Pedido sin mesa</h2>
+    <div class="dos-columnas">
+        <a href="{% url 'iniciar_pedido' %}?tipo=BARRA" class="tarjeta-de-opcion"><span>🍺</span>Barra</a>
+        <a href="{% url 'iniciar_pedido' %}?tipo=PARA+LLEVAR" class="tarjeta-de-opcion"><span>🥡</span>Para llevar</a>
+    </div>
+</div>
+{% endblock %}

@@ -1,0 +1,10 @@
+<a href="{% url 'ticket_pedido' pedido.id %}" class="tarjeta-de-pedido estado-{{ pedido.estado|lower }}">
+    <span class="tarjeta-principal">
+        <strong>{% if pedido.mesa %}Mesa {{ pedido.mesa.numero }}{% elif pedido.tipo == 'BARRA' %}Barra{% elif pedido.tipo == 'PARA LLEVAR' %}Para llevar{% else %}Sin mesa{% endif %}</strong>
+        <small>#{{ pedido.id }} · {{ pedido.fecha_creacion|date:"d/m H:i" }}{% if pedido.cliente %} · {{ pedido.cliente.nombre }}{% endif %}</small>
+    </span>
+    <span class="tarjeta-lateral">
+        <span class="etiqueta-de-estado">{{ pedido.get_estado_display|capfirst }}</span>
+        <b>${{ pedido.total|default_if_none:0|floatformat:"0g" }}</b>
+    </span>
+</a>

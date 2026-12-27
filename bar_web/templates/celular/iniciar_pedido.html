@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+
+{% block title %}Nuevo pedido - Contracultura Bar{% endblock %}
+
+{% block volver %}<a href="{% url 'mesas' %}" class="volver" aria-label="Volver a mesas">‹</a>{% endblock %}
+
+{% block header %}{% if mesa_elegida %}Mesa {{ mesa_elegida.numero }}{% else %}Nuevo pedido{% endif %}{% endblock %}
+
+{% block content %}
+{% with tipo=formulario_inicial.tipo.value %}
+{% if formulario_inicial.errors %}
+<div class="alert alert-danger">{% for campo in formulario_inicial %}{% for error in campo.errors %}<div>{{ error }}</div>{% endfor %}{% endfor %}</div>
+{% endif %}
+
+{% if mesa_elegida or tipo == 'BARRA' or tipo == 'PARA LLEVAR' %}
+<form method="post" novalidate>
+    {% csrf_token %}
+    <input type="hidden" name="tipo" value="{{ tipo }}">
+    <input type="hidden" name="mesa" value="{{ mesa_elegida.id }}">
+    <div class="panel">
+        {% if mesa_elegida %}
+        <p class="dato-grande">Mesa {{ mesa_elegida.numero }}</p>
+        <p class="text-muted mb-0">{{ mesa_elegida.ubicacion }}{% if mesa_elegida.capacidad %} · {{ mesa_elegida.capacidad }} lugares{% endif %}</p>
+        {% else %}
+        <p class="dato-grande">{% if tipo == 'BARRA' %}Barra{% else %}Para llevar{% endif %}</p>
+        <p class="text-muted mb-0">Pedido sin mesa</p>
+        {% endif %}
+    </div>
+    <div class="panel">
+        <label for="id_cliente" class="form-label">Cliente (opcional)</label>
+        <select name="cliente" id="id_cliente" class="form-select mb-3">
+            {% for opcion in formulario_inicial.cliente %}{{ opcion }}{% endfor %}
+        </select>
+        <label for="id_observaciones" class="form-label">Observaciones (opcional)</label>
+        <textarea name="observaciones" id="id_observaciones" class="form-control" rows="2" placeholder="Ej: cumpleaños, alérgico al maní">{{ formulario_inicial.observaciones.value|default_if_none:'' }}</textarea>
+    </div>
+    <div class="barra-de-acciones">
+        <button type="submit" class="btn btn-primary">Abrir pedido</button>
+    </div>
+</form>
+{% else %}
+<div class="vacio">
+    <p>Elegí primero una mesa libre.</p>
+    <a href="{% url 'mesas' %}" class="btn btn-primary">Ver las mesas</a>
+</div>
+{% endif %}
+{% endwith %}
+{% endblock %}
+
+{% block barra_inferior %}{% endblock %}

@@ -133,10 +133,13 @@
         }
     </style>
 
+    {% if es_celular %}<link href="{% static 'celular/celular.css' %}?v=3" rel="stylesheet">{% endif %}
+
     {% block extra_css %}{% endblock %}
 </head>
-<body>
+<body{% if es_celular %} class="celular"{% endif %}>
 
+{% if not es_celular %}
 <!-- Sidebar -->
 <div class="sidebar">
     <div class="text-center py-3">
@@ -146,31 +149,38 @@
     <a href="{% url vista %}">{{ etiqueta }}</a>
     {% endfor %}
 </div>
+{% endif %}
 
 <!-- Main Content -->
 <div class="content">
 
     <!-- Navbar -->
     <div class="navbar-custom d-flex justify-content-between align-items-center">
+        {% block volver %}{% endblock %}
         <h5 class="mb-0">{% block header %}Dashboard{% endblock %}</h5>
+        {% block accion_superior %}{% endblock %}
+        {% if not es_celular or not pestanas %}
         <div class="d-flex align-items-center gap-3">
-            <span>👤 {{ user.get_full_name|default:user.username }} <span class="small text-muted">{{ rol }}</span></span>
+            {% if not es_celular %}<span>👤 {{ user.get_full_name|default:user.username }} <span class="small text-muted">{{ rol }}</span></span>{% endif %}
             <form method="post" action="{% url 'logout' %}" class="m-0">
                 {% csrf_token %}
                 <button type="submit" class="btn btn-sm btn-outline-secondary">Salir</button>
             </form>
         </div>
+        {% endif %}
     </div>
 
     <!-- Page Content -->
-    <div class="mt-4">
+    <div class="mt-4" id="contenido">
         {% if messages %}
+        <div class="avisos">
             {% for message in messages %}
                 <div class="alert alert-{{ message.tags|default:'info' }} alert-dismissible fade show" role="alert">
                     {{ message }}
                     <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
                 </div>
             {% endfor %}
+        </div>
         {% endif %}
 
         {% block content %}
@@ -180,14 +190,16 @@
 
 </div>
 
+{% if es_celular and pestanas %}{% block barra_inferior %}{% include "celular/_barra_inferior.html" %}{% endblock %}{% endif %}
+
 <script src="{% static 'vendor/bootstrap.bundle.min.js' %}"></script>
 <script>
-    document.querySelectorAll('.sidebar a').forEach(enlace => {
+    document.querySelectorAll('.sidebar a, .barra-inferior a').forEach(enlace => {
         enlace.classList.toggle('active', enlace.pathname === location.pathname);
     });
 
     document.addEventListener('submit', evento => {
-        if (evento.defaultPrevented) return;
+        if (evento.defaultPrevented || evento.target.matches('[data-varias-veces]')) return;
         if (evento.target.dataset.enviado) evento.preventDefault();
         evento.target.dataset.enviado = 'si';
     });
@@ -196,6 +208,7 @@
         document.querySelectorAll('form').forEach(formulario => delete formulario.dataset.enviado);
     });
 </script>
+{% if es_celular %}<script src="{% static 'celular/celular.js' %}?v=3"></script>{% endif %}
 
 {% block extra_js %}{% endblock %}
 </body>

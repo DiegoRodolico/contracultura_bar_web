@@ -2,6 +2,7 @@ import re
 import sqlite3
 from datetime import datetime, time, timedelta
 from decimal import Decimal
+from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -11,7 +12,7 @@ from django.conf import settings
 from django.contrib.messages import get_messages
 from django.contrib.auth.models import User
 from django.db.models import ProtectedError
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.test import Client, TestCase, TransactionTestCase, override_settings
 from django.urls import resolve, reverse
 from django.utils import timezone
 
@@ -29,6 +30,9 @@ from .models import (
 )
 from .roles import MENU, VISTAS_DEL_CAJERO, VISTAS_SEGUN_ROL
 from .urls import urlpatterns
+
+
+NAVEGADOR_DE_CELULAR = 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/159.0 Mobile Safari/537.36'
 
 
 class TestConUsuario(TestCase):
@@ -1307,7 +1311,7 @@ class LoginTests(TestCase):
 
     def test_salir(self):
         self.client.login(username='mozo', password='clave-de-prueba')
-        self.assertContains(self.client.get('/'), 'mozo')
+        self.assertContains(self.client.get(reverse('mesas')), 'mozo')
         resp = self.client.post(reverse('logout'))
         self.assertRedirects(resp, reverse('login'))
         self.assertEqual(self.client.get('/').status_code, 302)
@@ -1777,15 +1781,23 @@ class RolesTests(BaseBarTest):
             reverse('ticket_pedido', args=[self.pedido.id]), reverse('ticket_pedido', args=[listo.id]),
             reverse('cliente_detalle', args=[self.cliente.id]), reverse('ticket_impreso', args=[self.pedido.id]),
         ]
-        paginas_segun_rol = {Rol.COCINA: [reverse('cocina')], Rol.MOZO: [*paginas, reverse('cocina')], Rol.CAJERO: [*paginas, reverse('caja'), reverse('caja_detalle', args=[self.caja.id])]}
+        paginas_segun_rol = {Rol.COCINA: [reverse('cocina')], Rol.MOZO: paginas[1:], Rol.CAJERO: [*paginas, reverse('cocina'), reverse('caja'), reverse('caja_detalle', args=[self.caja.id])]}
         for rol, paginas_del_rol in paginas_segun_rol.items():
             self.entrar_como(rol)
-            for pagina in paginas_del_rol:
-                contenido = self.client.get(pagina).content.decode()
+            for pagina, navegador in product(paginas_del_rol, ('Mozilla/5.0 (Windows NT 10.0)', NAVEGADOR_DE_CELULAR)):
+                contenido = self.client.get(pagina, headers={'user-agent': navegador}).content.decode()
                 for direccion in set(re.findall(r'(?:href|action)="(/[^"#?]*)', contenido)):
                     if not direccion.startswith('/static/'):
-                        with self.subTest(rol=rol, pagina=pagina, direccion=direccion):
+                        with self.subTest(rol=rol, pagina=pagina, navegador=navegador, direccion=direccion):
                             self.assertIn(resolve(direccion).view_name, VISTAS_SEGUN_ROL[rol])
+
+    def test_el_mozo_no_entra_a_la_cocina_ni_cambia_el_estado(self):
+        self.entrar_como(Rol.MOZO)
+        self.assertEqual(self.client.get(reverse('cocina')).status_code, 403)
+        for vista in ('cocina_listo', 'cambiar_estado_pedido'):
+            respuesta = self.client.post(reverse(vista, args=[self.pedido.id]), {'estado': 'LISTO'})
+            self.assertEqual(respuesta.status_code, 403)
+        self.assertNotContains(self.client.get(reverse('ticket_pedido', args=[self.pedido.id])), 'Preparando')
 
     def test_el_mozo_cobra_y_divide_pero_no_cancela_ni_devuelve(self):
         mozo = self.entrar_como(Rol.MOZO)
@@ -1808,7 +1820,7 @@ class RolesTests(BaseBarTest):
             respuesta = self.client.post(
                 reverse('login'), {'username': 'persona', 'password': 'clave-de-prueba'}, follow=True,
             )
-            esperada = {Rol.COCINA: 'cocina'}.get(rol, 'dashboard')
+            esperada = {Rol.COCINA: 'cocina', Rol.MOZO: 'mesas'}.get(rol, 'dashboard')
             self.assertEqual((respuesta.status_code, respuesta.resolver_match.view_name), (200, esperada))
 
     def test_la_cocina_prepara_pero_no_ve_nada_mas(self):
@@ -1826,7 +1838,7 @@ class RolesTests(BaseBarTest):
         self.assertEqual(self.client.get(reverse('ticket_pedido', args=[self.pedido.id])).status_code, 403)
 
     def test_lo_facturado_lo_ve_solo_el_encargado(self):
-        for rol, lo_ve in ((Rol.MOZO, False), (Rol.CAJERO, False), (Rol.ENCARGADO, True)):
+        for rol, lo_ve in ((Rol.CAJERO, False), (Rol.ENCARGADO, True)):
             self.entrar_como(rol)
             self.assertEqual('Facturado hoy' in self.client.get('/').content.decode(), lo_ve)
 
@@ -2226,3 +2238,62 @@ class DatosRarosTests(BaseBarTest):
         respuesta = self.client.post(reverse('ticket_pedido', args=[self.pedido.id]), {'cantidad': 1})
         self.assertContains(respuesta, 'Producto: ')
         self.assertFalse(self.pedido.detallepedido_set.exists())
+
+
+class CelularTests(BaseBarTest):
+    def setUp(self):
+        super().setUp()
+        self.mesa = Mesas.objects.create(numero=77, capacidad=4)
+        self.client = Client(headers={'user-agent': NAVEGADOR_DE_CELULAR})
+        self.client.force_login(self.usuario)
+        self.url_del_pedido = reverse('ticket_pedido', args=[self.pedido.id])
+
+    def test_el_celular_usa_sus_pantallas_y_la_computadora_las_suyas(self):
+        computadora = Client()
+        computadora.force_login(self.usuario)
+        for nombre in ('mesas', 'pedido', 'reservas', 'iniciar_pedido', 'cliente'):
+            self.assertTemplateUsed(self.client.get(reverse(nombre)), f'celular/{nombre}.html')
+            self.assertTemplateNotUsed(computadora.get(reverse(nombre)), f'celular/{nombre}.html')
+        self.assertTemplateUsed(self.client.get(self.url_del_pedido), 'celular/ticket_pedido.html')
+
+    def test_las_pantallas_sin_version_propia_tambien_abren(self):
+        for nombre in ('agregar_cliente', 'reserva_nueva', 'cocina', 'caja', 'producto', 'dashboard'):
+            respuesta = self.client.get(reverse(nombre))
+            self.assertContains(respuesta, 'barra-inferior')
+            self.assertNotContains(respuesta, 'class="sidebar"')
+
+    def test_abrir_un_pedido_en_mesa_y_sin_mesa(self):
+        url = reverse('iniciar_pedido')
+        self.assertContains(self.client.get(url, {'mesa': self.mesa.id}), 'Mesa 77')
+        self.client.post(url, {'tipo': 'MESA', 'mesa': self.mesa.id})
+        self.assertTrue(Pedidos.objects.filter(mesa=self.mesa).exists())
+        self.assertContains(self.client.get(url, {'tipo': 'BARRA'}), 'value="BARRA"')
+        self.assertContains(self.client.get(url), 'Elegí primero una mesa libre')
+        self.assertContains(self.client.get(url, {'tipo': 'CUALQUIERA'}), 'Elegí primero una mesa libre')
+
+    def test_una_mesa_que_se_ocupo_mientras_tanto_avisa(self):
+        self.mesa.ocupar_si_esta_libre()
+        respuesta = self.client.post(reverse('iniciar_pedido'), {'tipo': 'MESA', 'mesa': self.mesa.id})
+        self.assertContains(respuesta, 'no está libre')
+
+    def test_la_mesa_muestra_cuando_el_pedido_esta_listo(self):
+        self.mesa.ocupar_si_esta_libre()
+        Pedidos.objects.create(mesa=self.mesa, estado='LISTO')
+        self.assertContains(self.client.get(reverse('mesas')), '✓ Listo')
+        self.assertContains(self.client.get(reverse('pedido')), 'Listos ·')
+
+    def test_cuenta_lo_que_ya_esta_en_el_pedido(self):
+        self.client.post(self.url_del_pedido, {'producto': self.ipa.id, 'cantidad': 2, 'nota': 'sin hielo'})
+        respuesta = self.client.get(self.url_del_pedido)
+        self.assertContains(respuesta, '<span class="ya-cargado">2</span>')
+        self.assertContains(respuesta, 'sin hielo')
+
+    def test_los_errores_al_agregar_se_ven(self):
+        self.assertContains(self.client.post(self.url_del_pedido, {'cantidad': 1}), 'Producto: ')
+
+    def test_al_cobrar_no_abre_el_ticket_para_imprimir(self):
+        configuracion = Configuracion.actual()
+        configuracion.imprimir_ticket_al_cobrar = True
+        configuracion.save()
+        self.agregar(1)
+        self.assertRedirects(self.client.post(reverse('cerrar_pedido', args=[self.pedido.id]), {'medio_de_pago': 'EFECTIVO'}), reverse('pedido'))

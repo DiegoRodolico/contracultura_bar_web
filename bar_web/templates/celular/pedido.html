@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+
+{% block title %}Pedidos - Contracultura Bar{% endblock %}
+
+{% block volver %}{% if vista == 'historial' %}<a href="{% url 'pedido' %}" class="volver" aria-label="Volver a los pedidos abiertos">‹</a>{% endif %}{% endblock %}
+
+{% block header %}{% if vista == 'historial' %}Pedidos cerrados{% else %}Pedidos{% endif %}{% endblock %}
+
+{% block content %}
+{% if vista == 'activos' %}
+<div data-actualizar>
+    {% regroup pedidos|dictsortreversed:"esta_listo" by esta_listo as grupos %}
+    {% for grupo in grupos %}
+    <h2 class="titulo-de-seccion">{% if grupo.grouper %}Listos{% else %}En curso{% endif %} · {{ grupo.list|length }}</h2>
+    {% for pedido in grupo.list %}{% include "celular/_pedido_de_la_lista.html" %}{% endfor %}
+    {% empty %}
+    <div class="vacio">
+        <p>No hay pedidos abiertos.</p>
+        <a href="{% url 'mesas' %}" class="btn btn-primary">Ver las mesas</a>
+    </div>
+    {% endfor %}
+    <a href="{% url 'pedido' %}?vista=historial" class="enlace-suave">Ver pedidos cerrados</a>
+</div>
+{% else %}
+<form method="get" class="d-flex gap-2 mb-3">
+    <input type="hidden" name="vista" value="historial">
+    <input type="search" name="q" value="{{ q }}" class="form-control" placeholder="Nº de pedido, mesa o cliente" aria-label="Buscar">
+    <button type="submit" class="btn btn-primary">Buscar</button>
+</form>
+{% for pedido in pedidos %}{% include "celular/_pedido_de_la_lista.html" %}{% empty %}<div class="vacio">No se encontraron pedidos.</div>{% endfor %}
+{% if pagina.has_other_pages %}
+<div class="d-flex justify-content-between align-items-center mt-3">
+    {% if pagina.has_previous %}<a class="btn btn-outline-secondary" href="?vista=historial&page={{ pagina.previous_page_number }}&q={{ q|urlencode }}">‹ Anterior</a>{% else %}<span></span>{% endif %}
+    <span class="small text-muted">{{ pagina.number }} de {{ pagina.paginator.num_pages }}</span>
+    {% if pagina.has_next %}<a class="btn btn-outline-secondary" href="?vista=historial&page={{ pagina.next_page_number }}&q={{ q|urlencode }}">Siguiente ›</a>{% else %}<span></span>{% endif %}
+</div>
+{% endif %}
+{% endif %}
+{% endblock %}

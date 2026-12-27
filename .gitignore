@@ -9,3 +9,5 @@ backups/
 bar_web/management/commands/seed_demo.py
 bar_web/management/commands/seed_pedidos_demo.py 
 bar_web/management/commands/seed_stock.py
+
+*.jks

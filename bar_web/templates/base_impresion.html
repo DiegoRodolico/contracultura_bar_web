@@ -61,7 +61,7 @@
 </head>
 <body>
     <div class="barra">
-        <button type="button" class="principal" onclick="window.print()">🖨 Imprimir</button>
+        {% if not es_celular %}<button type="button" class="principal" onclick="window.print()">🖨 Imprimir</button>{% endif %}
         {% block botones %}{% endblock %}
     </div>
     <div class="papel">

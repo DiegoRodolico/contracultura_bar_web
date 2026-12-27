@@ -1,0 +1,45 @@
+<script>
+function prepararCobro() {
+    const formulario = document.getElementById('formularioCobro');
+    if (!formulario) return;
+    const boton = document.getElementById('botonCobrar');
+    const sinProductos = 'sinProductos' in boton.dataset;
+    const falta = Math.round(formulario.dataset.falta * 100);
+
+    function importeDeUnidades(campo) {
+        const subtotal = Math.round(campo.dataset.subtotal * 100);
+        const pagadas = Number(campo.dataset.pagadas);
+        const importeDe = unidades => Math.round(subtotal * unidades / campo.dataset.cantidad);
+        return importeDe(pagadas + Number(campo.value)) - importeDe(pagadas);
+    }
+
+    const calcularMonto = {
+        TODO: () => falta,
+        PARTES: () => Math.min(Math.ceil(falta / Math.max(formulario.personas.value, 1) / 100) * 100, falta),
+        CONSUMO: () => {
+            const campos = [...formulario.querySelectorAll('.unidades-a-pagar')];
+            const suma = campos.reduce((total, campo) => total + importeDeUnidades(campo), 0);
+            const pagaTodo = campos.every(campo => campo.value === campo.max);
+            return pagaTodo && Math.abs(falta - suma) < 100 ? falta : Math.min(suma, falta);
+        },
+        MONTO: () => Math.round(formulario.monto.value * 100),
+    };
+
+    function actualizarCobro() {
+        const forma = formulario.forma.value || 'TODO';
+        formulario.querySelectorAll('[data-forma]').forEach(seccion => {
+            const elegida = seccion.dataset.forma === forma;
+            seccion.classList.toggle('d-none', !elegida);
+            seccion.querySelectorAll('input').forEach(campo => campo.disabled = !elegida);
+        });
+        const monto = calcularMonto[forma]();
+        boton.textContent = 'Cobrar $' + (monto / 100).toLocaleString('es-AR', {minimumFractionDigits: 2});
+        boton.disabled = sinProductos || (forma !== 'TODO' && monto <= 0);
+    }
+
+    formulario.addEventListener('input', actualizarCobro);
+    actualizarCobro();
+}
+
+window.addEventListener('pageshow', prepararCobro);
+</script>

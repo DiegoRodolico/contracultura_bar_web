@@ -13,7 +13,7 @@ Aplicación web hecha con Django para manejar un bar: pedidos, mesas, stock, cli
 | Promociones | `/promociones` | Happy hour a precio fijo y 2x1 del mismo producto, por categoría o producto, con días y horario propios (también pasada la medianoche). Se aplican solas según la hora en que se carga el producto (la madrugada cuenta para la noche en que arrancó la promo), y el descuento sale en el pedido y en el ticket |
 | Ticket y comanda | botones en cada pedido | Cuenta o ticket para imprimir (o ver y guardar como PDF) y comanda para la cocina con solo lo nuevo de cada vuelta y las observaciones |
 | Configuración | `/configuracion` | Datos del ticket (nombre, dirección, teléfono, pie), ancho del papel (58 u 80 mm) y si se imprime solo al cobrar y al mandar a la cocina |
-| Usuarios | `/usuarios` | Crear usuarios, elegirles el rol, cambiarles la contraseña o sacarles el acceso. Mozo: pedidos, mesas, reservas, clientes, cocina y cobrar. Cocina: solo la pantalla de cocina, a la que entra directo. Cajero: lo del mozo, y además maneja la caja y cancela pedidos. Encargado: todo. Los permisos están en `bar_web/roles.py`; una pantalla nueva es solo para el encargado hasta que se agregue ahí |
+| Usuarios | `/usuarios` | Crear usuarios, elegirles el rol, cambiarles la contraseña o sacarles el acceso. Mozo: pedidos, mesas, reservas, clientes y cobrar; entra directo a Mesas y no ve la cocina. Cocina: solo la pantalla de cocina, a la que entra directo. Cajero: lo del mozo y la cocina, y además maneja la caja y cancela pedidos. Encargado: todo. Los permisos están en `bar_web/roles.py`; una pantalla nueva es solo para el encargado hasta que se agregue ahí |
 | Backups | `/backups` | Copia de la base que se hace sola el primer uso de cada día y al cerrar la caja. Se guardan las últimas 60 y también se puede hacer una a mano |
 | Mesas | `/mesas` | Plano visual de las mesas con su estado. Al tocar una ocupada se abre su pedido; una libre, un pedido nuevo en esa mesa; una reservada, las reservas |
 | Reservas | `/reservas` | Reservas por mesa y horario. La mesa se marca reservada 1 hora antes y la reserva vence si no llegan en 30 minutos |
@@ -108,7 +108,23 @@ Si no entra:
 - **El celular está usando los datos móviles** o el wifi de invitados, que suele no dejar ver otros equipos.
 - **El firewall bloquea el programa.** En *Permitir una aplicación a través de Firewall de Windows*, tildá Python en redes privadas.
 
+### Pantallas para celular
+
+Desde un celular, Mesas, Pedidos, Reservas, Clientes y el pedido usan las plantillas de `bar_web/templates/celular/` y los archivos de `static/celular/`. Las demás pantallas son las de siempre, con la barra de abajo. Al cambiar un archivo de `static/celular/`, subí el número `?v=` donde se lo incluye para que los celulares bajen la versión nueva.
+
+### App para Android
+
+`android/ContraculturaBar.apk` abre el programa a pantalla completa desde el celular. Los pasos para instalarla están en [ACTUALIZAR_COMPU_DEL_BAR.md](ACTUALIZAR_COMPU_DEL_BAR.md#instalar-la-app-en-los-android).
+
+Para volver a armarla hacen falta Java 17, las build-tools y la plataforma 34 de Android, y la clave de firma, que no está en el repositorio. Antes, subí `VERSION` en `android/armar_apk.sh`:
+
+```bash
+HERRAMIENTAS=/ruta/build-tools PLATAFORMA=/ruta/android.jar android/armar_apk.sh
+```
+
 ### Actualizar una instalación que ya existe
+
+Para la compu del bar, con Windows, seguí la guía paso a paso: [ACTUALIZAR_COMPU_DEL_BAR.md](ACTUALIZAR_COMPU_DEL_BAR.md).
 
 Antes, cerrá la ventana del programa.
 

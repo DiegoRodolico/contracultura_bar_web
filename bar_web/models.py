@@ -489,6 +489,10 @@ class Pedidos(models.Model):
         return self.estado in ESTADOS_ABIERTOS
 
     @property
+    def esta_listo(self):
+        return self.estado == EstadoPedido.LISTO
+
+    @property
     def siguiente_estado(self):
         return SIGUIENTE_ESTADO.get(self.estado)
 

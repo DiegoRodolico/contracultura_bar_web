@@ -19,7 +19,7 @@ MAXIMO_DE_UNIDADES = 100000
 AYUDA_DEL_ROL = (
     'Mozo: pedidos, mesas, reservas y cobrar. '
     'Cocina: solo la pantalla de cocina. '
-    'Cajero: lo del mozo, y también maneja la caja y cancela pedidos. '
+    'Cajero: lo del mozo y la cocina, y también maneja la caja y cancela pedidos. '
     'Encargado: puede hacer todo.'
 )
 
@@ -396,6 +396,7 @@ class reservaForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields['mesa'].queryset = Mesas.objects.order_by('numero')
+        self.fields['mesa'].empty_label = 'Elegí la mesa'
 
     def clean_fecha_hora(self):
         fecha_hora = self.cleaned_data['fecha_hora']

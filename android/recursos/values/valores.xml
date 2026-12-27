@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nombre_de_la_app">Contracultura Bar</string>
+    <string name="explicacion">Conectate al wifi del bar y escribí la dirección que muestra la ventana negra de la compu.</string>
+    <string name="ejemplo_de_direccion">192.168.0.10:8000</string>
+    <string name="conectar">Conectar</string>
+    <string name="conectando">Conectando con el bar…</string>
+    <string name="direccion_invalida">Esa dirección no es válida. Copiala como aparece en la ventana negra.</string>
+    <string name="sin_conexion">No se pudo conectar. Fijate que el celular esté en el wifi del bar, que el programa esté abierto en la compu y que la dirección sea la misma.</string>
+
+    <color name="fondo">#1E1B2E</color>
+    <color name="texto">#FFFFFF</color>
+    <color name="texto_suave">#C9C6D9</color>
+
+    <style name="TemaDelBar" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/fondo</item>
+        <item name="android:statusBarColor">@color/fondo</item>
+        <item name="android:navigationBarColor">@color/fondo</item>
+        <item name="android:colorAccent">#0D6EFD</item>
+    </style>
+</resources>
