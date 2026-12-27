@@ -1196,6 +1196,7 @@ def caja_detalle(request, caja_id):
 
 def usuarios(request):
     return render(request, 'usuarios.html', {
+        'direccion_para_celulares': settings.DIRECCION_PARA_CELULARES,
         'usuarios': [
             {'cuenta': usuario, 'rol': Perfil.rol_de(usuario)}
             for usuario in User.objects.order_by('-is_active', 'username')

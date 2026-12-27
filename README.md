@@ -62,17 +62,11 @@ py -c "from django.core.management.utils import get_random_secret_key; print(get
 
 py manage.py migrate
 py manage.py createsuperuser
-py manage.py runserver
 ```
 
 Si al activar el venv PowerShell dice que *la ejecución de scripts está deshabilitada*, corré una sola vez `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` y volvé a probar. Para editar el `.env` alcanza con el Bloc de notas: `notepad .env`.
 
-Cada vez que quieras usar el programa, abrí PowerShell en la carpeta y corré:
-
-```powershell
-venv\Scripts\activate
-py manage.py runserver
-```
+Cada vez que quieras usar el programa, hacé doble clic en **`abrir_bar.bat`**. Se abre una ventana negra con las direcciones para entrar y después el navegador. No cierres esa ventana mientras se use: cerrarla apaga el programa. Para tenerlo a mano, clic derecho en el archivo → *Enviar a* → *Escritorio (crear acceso directo)*.
 
 ### Linux
 
@@ -98,7 +92,24 @@ La clave que imprime el comando `get_random_secret_key` va en `SECRET_KEY` dentr
 
 Después abrí http://127.0.0.1:8000/ en el navegador y entrá con el usuario que creaste. Todas las páginas piden usuario y contraseña. Para sumar usuarios, crealos desde `/usuarios`.
 
+### Usarlo desde los celulares
+
+1. Conectá la notebook y los celulares al mismo wifi. Usá uno **solo para el personal**, no el de los clientes: los datos viajan sin cifrar por esa red.
+2. En Windows, en las propiedades de ese wifi, elegí el perfil **Red privada**.
+3. Abrí el programa con `abrir_bar.bat` (en Linux, `venv/bin/python abrir_bar.py`). La primera vez, Windows pregunta por el firewall: permití el acceso **solo en redes privadas**.
+4. En el celular, abrí en el navegador la dirección que aparece en la ventana, por ejemplo `http://192.168.0.10:8000/`. El encargado también la ve en `/usuarios`.
+5. Cada persona entra con su propio usuario. Para tenerlo como ícono, usá *Agregar a la pantalla de inicio* en el menú del navegador.
+
+Si no entra:
+
+- **Cambió la dirección.** El router puede darle otra a la notebook. Cerrá y abrí el programa para ver la nueva; para que no cambie más, reservale una IP fija a la notebook en la configuración del router.
+- **La notebook se suspendió.** En *Configuración → Sistema → Energía*, poné que nunca se suspenda mientras está enchufada.
+- **El celular está usando los datos móviles** o el wifi de invitados, que suele no dejar ver otros equipos.
+- **El firewall bloquea el programa.** En *Permitir una aplicación a través de Firewall de Windows*, tildá Python en redes privadas.
+
 ### Actualizar una instalación que ya existe
+
+Antes, cerrá la ventana del programa.
 
 Con el venv activado, en la carpeta del programa:
 

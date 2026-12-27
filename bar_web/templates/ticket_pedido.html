@@ -189,7 +189,7 @@
 
         {% if detalles %}
         <div class="table-responsive">
-        <table class="table">
+        <table class="table tabla-celular">
             <thead>
                 <tr>
                     <th>Producto</th>
@@ -202,7 +202,7 @@
             <tbody>
                 {% for d in detalles %}
                 <tr>
-                    <td>
+                    <td class="celda-entera">
                         {{ d.producto.nombre }}
                         {% if d.promocion %}<span class="badge bg-warning text-dark ms-1">🏷️ {{ d.promocion.nombre }}</span>{% endif %}
                         {% if d.nota %}<div class="small text-primary">📝 {{ d.nota|linebreaksbr }}</div>{% endif %}
@@ -220,12 +220,12 @@
                         {% endif %}
                         {% if pedido.abierto and d.cantidad_pagada %}<div class="small text-success">Pagado: {{ d.cantidad_pagada }}</div>{% endif %}
                     </td>
-                    <td>${{ d.precio_unitario|floatformat:"2g" }}</td>
-                    <td>
+                    <td class="celda-oculta">${{ d.precio_unitario|floatformat:"2g" }}</td>
+                    <td class="celda-derecha">
                         ${{ d.subtotal|floatformat:"2g" }}
                         {% if d.descuento %}<div class="small text-success">−${{ d.descuento|floatformat:"2g" }} de descuento</div>{% endif %}
                     </td>
-                    <td>
+                    <td class="celda-acciones">
                         {% if pedido.abierto %}
                         <a href="{% url 'editar_detalle' d.id %}" class="btn btn-sm btn-secondary">Editar</a>
                         <form method="post" action="{% url 'eliminar_detalle' d.id %}" class="d-inline"

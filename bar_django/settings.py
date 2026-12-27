@@ -143,6 +143,22 @@ CARPETA_DE_BACKUPS = BASE_DIR / 'backups'
 CARPETA_EXTRA_DE_BACKUPS = os.environ.get('CARPETA_EXTRA_DE_BACKUPS', '').strip()
 CANTIDAD_DE_BACKUPS = 60
 
+DIRECCION_PARA_CELULARES = ''
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'filters': {
+        'sin_debug': {'()': 'django.utils.log.RequireDebugFalse'},
+    },
+    'handlers': {
+        'errores_en_pantalla': {'class': 'logging.StreamHandler', 'level': 'ERROR', 'filters': ['sin_debug']},
+    },
+    'loggers': {
+        'django.request': {'handlers': ['errores_en_pantalla']},
+    },
+}
+
 MESSAGE_TAGS = {
     nivel_del_mensaje.ERROR: 'danger',
 }

@@ -82,6 +82,54 @@
                 margin-left: 0;
                 padding: 12px;
             }
+            .navbar-custom {
+                gap: 12px;
+                padding: 10px 12px;
+            }
+            .btn, .btn-sm {
+                min-height: 42px;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+            }
+            .btn.d-none, .btn[hidden] {
+                display: none;
+            }
+            .tabla-celular thead {
+                display: none;
+            }
+            .tabla-celular tr {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 6px 12px;
+                padding: 12px;
+                border-bottom: 1px solid #dee2e6;
+            }
+            .tabla-celular td {
+                border: 0;
+                padding: 0;
+            }
+            .tabla-celular .celda-derecha {
+                margin-left: auto;
+            }
+            .tabla-celular .celda-entera {
+                flex-basis: 100%;
+            }
+            .tabla-celular .celda-oculta {
+                display: none;
+            }
+            .tabla-celular .celda-acciones {
+                display: flex;
+                flex-basis: 100%;
+                gap: 8px;
+            }
+            .tabla-celular .celda-acciones > * {
+                flex: 1;
+            }
+            .tabla-celular .celda-acciones form .btn {
+                width: 100%;
+            }
         }
     </style>
 

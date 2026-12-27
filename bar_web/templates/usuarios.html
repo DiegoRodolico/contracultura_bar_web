@@ -8,6 +8,12 @@
     <a href="{% url 'usuario_nuevo' %}" class="btn btn-primary">+ Nuevo usuario</a>
 </div>
 
+{% if direccion_para_celulares %}
+<div class="alert alert-info">
+    📱 Para entrar desde un celular, conectalo al wifi del bar y abrí <strong>{{ direccion_para_celulares }}</strong> en el navegador.
+</div>
+{% endif %}
+
 <div class="card">
     <div class="table-responsive">
         <table class="table align-middle mb-0">

@@ -87,7 +87,7 @@
                 <div class="card-body p-0">
                     {% if ultimos_pedidos %}
                     <div class="table-responsive">
-                    <table class="table table-sm mb-0">
+                    <table class="table table-sm mb-0 tabla-celular">
                         <thead>
                             <tr>
                                 <th>#</th>
@@ -108,8 +108,8 @@
                                     {% if p.observaciones %}<span title="{{ p.observaciones }}" style="cursor: help;">📝</span>{% endif %}
                                 </td>
                                 <td>{{ p.get_tipo_display }}</td>
-                                <td>{{ p.mesa|default:"-" }}</td>
-                                <td>{{ p.cliente|default:"-" }}</td>
+                                <td{% if not p.mesa %} class="celda-oculta"{% endif %}>{{ p.mesa|default:"-" }}</td>
+                                <td{% if not p.cliente %} class="celda-oculta"{% endif %}>{{ p.cliente|default:"-" }}</td>
                                 <td>
                                     {% if p.estado == 'ENTREGADO' %}
                                         <span class="badge bg-success">Entregado</span>
@@ -123,9 +123,9 @@
                                         <span class="badge bg-primary">Pendiente</span>
                                     {% endif %}
                                 </td>
-                                <td class="text-end">${{ p.total|default_if_none:0|floatformat:"2g" }}</td>
+                                <td class="text-end celda-derecha">${{ p.total|default_if_none:0|floatformat:"2g" }}</td>
                                 <td class="small text-muted">{{ p.fecha_creacion|date:"d/m H:i" }}</td>
-                                <td>
+                                <td class="celda-acciones">
                                     <a href="{% url 'ticket_pedido' p.id %}" class="btn btn-sm btn-outline-primary">Ver</a>
                                 </td>
                             </tr>

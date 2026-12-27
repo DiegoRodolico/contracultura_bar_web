@@ -7,12 +7,15 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.contrib.messages import get_messages
 from django.contrib.auth.models import User
 from django.db.models import ProtectedError
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import resolve, reverse
 from django.utils import timezone
+
+import abrir_bar
 
 from .analytics import (
     ganancia_por_producto, obtener_dataframe_ventas, resumen_de_cajas, resumen_general, ventas_por_dia,
@@ -1961,3 +1964,28 @@ class BackupsTests(TransactionTestCase):
         respuesta = self.client.post(reverse('backup_crear'), follow=True)
         self.assertContains(respuesta, 'Backup guardado')
         self.assertEqual(self.cantidad(), 1)
+
+
+class AbrirElBarTests(TestConUsuario):
+    def test_los_celulares_entran_por_la_direccion_de_la_red(self):
+        with override_settings(ALLOWED_HOSTS=['bar.local'], DIRECCION_PARA_CELULARES=''):
+            abrir_bar.habilitar_celulares(settings, '192.168.0.10')
+            self.assertEqual(settings.ALLOWED_HOSTS, ['bar.local', '127.0.0.1', 'localhost', '192.168.0.10'])
+            self.assertEqual(self.client.get('/usuarios', headers={'host': '192.168.0.10:8000'}).status_code, 200)
+            self.assertEqual(self.client.get('/usuarios', headers={'host': '192.168.0.99:8000'}).status_code, 400)
+            respuesta = self.client.get('/usuarios', headers={'host': 'localhost'})
+        self.assertContains(respuesta, 'http://192.168.0.10:8000/')
+
+    def test_sin_red_usa_la_direccion_de_la_computadora(self):
+        with patch('abrir_bar.socket.socket') as conexion:
+            conexion.return_value.__enter__.return_value.connect.side_effect = OSError
+            self.assertEqual(abrir_bar.direccion_en_la_red(), '127.0.0.1')
+
+    def test_si_ya_esta_abierto_solo_abre_el_navegador(self):
+        with patch('abrir_bar.ya_esta_abierto', return_value=True), patch('abrir_bar.webbrowser.open') as navegador:
+            with self.assertRaises(SystemExit):
+                abrir_bar.abrir()
+        navegador.assert_called_once_with(abrir_bar.DIRECCION_LOCAL)
+
+    def test_reconoce_una_base_actualizada(self):
+        self.assertFalse(abrir_bar.faltan_migraciones())
